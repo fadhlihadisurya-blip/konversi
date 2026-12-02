@@ -1,0 +1,429 @@
+import React, { useMemo } from 'react';
+import { AlertCircle, CheckCircle2, RotateCcw } from 'lucide-react';
+import {
+  AssessmentConfig,
+  ClassRoom,
+  GradeLevel,
+  RoundingMode,
+  Student,
+} from '../types/academic';
+import {
+  applyRounding,
+  buildDefaultFormula,
+  formatScore,
+  getAssessmentColumns,
+  GRADE_LEVELS,
+  validateFormula,
+} from '../utils/gradeMath';
+
+interface RegressionAndFormulaViewProps {
+  classes: ClassRoom[];
+  students: Student[];
+  config: AssessmentConfig;
+  selectedGrade: GradeLevel;
+  onSelectGrade: (grade: GradeLevel) => void;
+  onUpdateConfig: (updater: (prev: AssessmentConfig) => AssessmentConfig) => void;
+}
+
+const ROUNDING_OPTIONS: Array<{
+  mode: RoundingMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    mode: 'none',
+    label: 'Tanpa Pembulatan',
+    description: 'Menampilkan hasil formula apa adanya (hingga 2 desimal).',
+  },
+  {
+    mode: 'ROUND',
+    label: 'ROUND',
+    description: 'Pembulatan ke angka terdekat (≥ 0.5 dibulatkan ke atas).',
+  },
+  {
+    mode: 'ROUNDUP',
+    label: 'ROUNDUP',
+    description: 'Selalu dibulatkan ke atas selama ada sisa desimal.',
+  },
+  {
+    mode: 'ROUNDDOWN',
+    label: 'ROUNDDOWN',
+    description: 'Selalu dibulatkan ke bawah dengan membuang sisa desimal.',
+  },
+];
+
+export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> = ({
+  classes,
+  students,
+  config,
+  selectedGrade,
+  onSelectGrade,
+  onUpdateConfig,
+}) => {
+  const cols = useMemo(
+    () => getAssessmentColumns(config, selectedGrade),
+    [config, selectedGrade]
+  );
+  const currentUhCount = config.uhCountByGrade?.[selectedGrade] ?? 3;
+  const activeRoundingMode: RoundingMode = config.roundingMode ?? 'none';
+  const activeRoundingDecimals = config.roundingDecimals ?? 0;
+
+  const gradeClasses = useMemo(
+    () => classes.filter((c) => c.grade === selectedGrade),
+    [classes, selectedGrade]
+  );
+
+  const scopedStudents = useMemo(() => {
+    const ids = new Set(gradeClasses.map((c) => c.id));
+    return students.filter((s) => ids.has(s.classId));
+  }, [gradeClasses, students]);
+
+  const formulaValidation = useMemo(
+    () => validateFormula(config.formula, config, selectedGrade),
+    [config, selectedGrade]
+  );
+
+  const insertTokenToFormula = (token: string) => {
+    onUpdateConfig((prev) => {
+      const current = prev.formula.trim();
+      const separator =
+        current === '' || /[+\-*/(,]$/.test(current) ? '' : ' + ';
+      return {
+        ...prev,
+        formula: `${current}${separator}${token}`,
+      };
+    });
+  };
+
+  const wrapFormulaWithRounding = (fnName: 'ROUND' | 'ROUNDUP' | 'ROUNDDOWN') => {
+    onUpdateConfig((prev) => {
+      const inner = prev.formula
+        .trim()
+        .replace(/^(ROUND|ROUNDUP|ROUNDDOWN)\((.*),\s*\d+\)$/i, '$2')
+        .trim();
+      const base = inner || buildDefaultFormula(prev, selectedGrade);
+      return {
+        ...prev,
+        formula: `${fnName}(${base}, ${activeRoundingDecimals})`,
+      };
+    });
+  };
+
+  const formulaPresets = useMemo(() => {
+    const list: { label: string; formula: string }[] = [];
+    if (currentUhCount > 0 && config.hasPTS && config.hasPAS) {
+      list.push({
+        label: 'Standar (40% UH · 30% PTS · 30% PAS)',
+        formula: '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS',
+      });
+      list.push({
+        label: 'Fokus Harian (50% UH · 25% PTS · 25% PAS)',
+        formula: '0.5 * RATA_UH + 0.25 * PTS + 0.25 * PAS',
+      });
+      list.push({
+        label: 'Fokus Ujian (30% UH · 30% PTS · 40% PAS)',
+        formula: '0.3 * RATA_UH + 0.3 * PTS + 0.4 * PAS',
+      });
+    } else {
+      list.push({
+        label: 'Formula Otomatis Seimbang',
+        formula: buildDefaultFormula(config, selectedGrade),
+      });
+    }
+    return list;
+  }, [config, currentUhCount, selectedGrade]);
+
+  const roundingSamples = [84.14, 84.5, 84.86];
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Formula Nilai Akhir
+          </h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span>
+              Tingkat Aktif:{' '}
+              <strong className="text-slate-700">Kelas {selectedGrade}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Mencakup kelas:{' '}
+              {gradeClasses.length > 0
+                ? gradeClasses.map((c) => c.name).join(', ')
+                : 'Belum ada kelas'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{scopedStudents.length} Murid</span>
+          </div>
+        </div>
+
+        {/* Grade Segmented Switcher */}
+        <div
+          className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1"
+          role="tablist"
+          aria-label="Pilih Tingkat Kelas"
+        >
+          {GRADE_LEVELS.map((g) => {
+            const isActive = selectedGrade === g;
+            return (
+              <button
+                key={g}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => onSelectGrade(g)}
+                className={`rounded px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Kelas {g}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Formula Nilai Akhir */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Formula Nilai Akhir
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Formula diterapkan pada nilai hasil konversi untuk menghitung kolom{' '}
+              <strong className="text-slate-700">Nilai Akhir</strong>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateConfig((prev) => ({
+                ...prev,
+                formula: buildDefaultFormula(prev, selectedGrade),
+              }))
+            }
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset Formula
+          </button>
+        </div>
+
+        <div className="mt-4">
+          <label
+            htmlFor="formula-input"
+            className="mb-1.5 block text-xs font-medium text-slate-700"
+          >
+            Ekspresi Matematika (mendukung +, -, *, /, (), %, serta ROUND, ROUNDUP, ROUNDDOWN)
+          </label>
+          <input
+            id="formula-input"
+            type="text"
+            value={config.formula}
+            onChange={(e) =>
+              onUpdateConfig((prev) => ({ ...prev, formula: e.target.value }))
+            }
+            placeholder="Contoh: 0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS"
+            className={`w-full rounded-md border px-3.5 py-2.5 font-mono text-sm text-slate-900 outline-none transition-colors ${
+              formulaValidation.valid
+                ? 'border-slate-300 bg-slate-50 focus:border-blue-600 focus:bg-white'
+                : 'border-red-300 bg-red-50 focus:border-red-600'
+            }`}
+          />
+
+          <div className="mt-2 flex items-center gap-2 text-xs">
+            {formulaValidation.valid ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                Formula valid dan aktif menghitung seluruh tabel nilai.
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-red-700">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                {formulaValidation.error}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-5 border-t border-slate-100 pt-4">
+          <p className="mb-2 text-xs font-medium text-slate-600">
+            Klik variabel atau fungsi untuk menyisipkan ke formula:
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {currentUhCount > 0 && (
+              <button
+                type="button"
+                onClick={() => insertTokenToFormula('RATA_UH')}
+                className="rounded border border-blue-200 bg-blue-50 px-2.5 py-1 font-mono text-xs font-medium text-blue-800 transition-colors hover:bg-blue-100"
+              >
+                RATA_UH
+              </button>
+            )}
+            {cols.map((col) => (
+              <button
+                key={col.key}
+                type="button"
+                onClick={() => insertTokenToFormula(col.key)}
+                className="rounded border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100"
+              >
+                {col.key}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => wrapFormulaWithRounding('ROUND')}
+              className="rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-blue-400 hover:text-blue-700"
+            >
+              ROUND(...)
+            </button>
+            <button
+              type="button"
+              onClick={() => wrapFormulaWithRounding('ROUNDUP')}
+              className="rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-blue-400 hover:text-blue-700"
+            >
+              ROUNDUP(...)
+            </button>
+            <button
+              type="button"
+              onClick={() => wrapFormulaWithRounding('ROUNDDOWN')}
+              className="rounded border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs font-medium text-slate-700 transition-colors hover:border-blue-400 hover:text-blue-700"
+            >
+              ROUNDDOWN(...)
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 border-t border-slate-100 pt-4">
+          <p className="mb-2 text-xs font-medium text-slate-600">Preset Cepat:</p>
+          <div className="flex flex-wrap gap-2">
+            {formulaPresets.map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() =>
+                  onUpdateConfig((prev) => ({ ...prev, formula: preset.formula }))
+                }
+                className="rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-blue-400 hover:bg-blue-50/40"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Menu Pembulatan Nilai Akhir */}
+      <section className="rounded-lg border border-slate-200 bg-white p-6">
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Pembulatan Nilai Akhir
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Pilih metode pembulatan otomatis untuk kolom{' '}
+              <strong className="text-slate-700">Nilai Akhir</strong> pada Buku Nilai dan ekspor Excel.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
+              Desimal:
+            </span>
+            <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1">
+              {[
+                { value: 0, label: '0 (Bulat)' },
+                { value: 1, label: '1 Desimal' },
+                { value: 2, label: '2 Desimal' },
+              ].map((opt) => {
+                const isSelected = activeRoundingDecimals === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={activeRoundingMode === 'none'}
+                    onClick={() =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        roundingDecimals: opt.value,
+                      }))
+                    }
+                    className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-45 ${
+                      isSelected && activeRoundingMode !== 'none'
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {ROUNDING_OPTIONS.map((opt) => {
+            const isActive = activeRoundingMode === opt.mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                onClick={() =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    roundingMode: opt.mode,
+                  }))
+                }
+                aria-pressed={isActive}
+                className={`flex flex-col items-start rounded-md border p-4 text-left transition-colors ${
+                  isActive
+                    ? 'border-blue-600 bg-blue-50/70'
+                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                }`}
+              >
+                <span
+                  className={`font-mono text-sm font-semibold ${
+                    isActive ? 'text-blue-800' : 'text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </span>
+                <span className="mt-1 text-xs leading-relaxed text-slate-500">
+                  {opt.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-4 rounded-md border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600">
+          <span className="font-medium text-slate-700">Simulasi Hasil:</span>
+          {roundingSamples.map((sample) => {
+            const rounded = applyRounding(
+              sample,
+              activeRoundingMode,
+              activeRoundingDecimals
+            );
+            const displayDecimals =
+              activeRoundingMode === 'none' ? 2 : activeRoundingDecimals;
+            return (
+              <span key={sample} className="font-mono tabular-nums">
+                {sample.toFixed(2)} →{' '}
+                <strong className="text-blue-800">
+                  {formatScore(rounded, displayDecimals)}
+                </strong>
+              </span>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+};

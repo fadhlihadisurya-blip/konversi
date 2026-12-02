@@ -1,0 +1,1071 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  User,
+} from 'firebase/auth';
+import { Eye, EyeOff, LogIn, LogOut } from 'lucide-react';
+import {
+  auth,
+  resolveLoginIdentifierToEmail,
+  SUPERADMIN_EMAIL,
+} from './firebase';
+import {
+  applyExcelImportToFirestore,
+  batchCreateStudentDocs,
+  batchUpdateStudentsScoresDocs,
+  createClassDoc,
+  createStudentDoc,
+  deleteClassAndStudents,
+  deleteStudentDoc,
+  ensureUserWorkspaceInitialized,
+  sanitizeScores,
+  saveConfigDoc,
+  subscribeUserProfile,
+  subscribeWorkspace,
+  updateClassDoc,
+  updateStudentProfileDoc,
+  updateStudentScoresDoc,
+} from './services/firestoreSync';
+import {
+  ActiveTab,
+  AssessmentConfig,
+  ClassRoom,
+  GradeLevel,
+  RegressionBounds,
+  Student,
+  UserAccountProfile,
+} from './types/academic';
+import { INITIAL_CONFIG } from './data/seedData';
+import {
+  buildDefaultFormula,
+  computeStudentRows,
+  findDuplicateStudent,
+  getAssessmentColumns,
+  getDefaultBoundsForColumn,
+  GRADE_LEVELS,
+} from './utils/gradeMath';
+import { GradeBookView } from './components/GradeBookView';
+import { RegressionAndFormulaView } from './components/RegressionAndFormulaView';
+import { ClassManagementView } from './components/ClassManagementView';
+import { ExcelTransferView } from './components/ExcelTransferView';
+import { SettingsView } from './components/SettingsView';
+import { UserManagementView } from './components/UserManagementView';
+import { StudentModal } from './components/StudentModal';
+import { BulkPasteStudentsModal } from './components/BulkPasteStudentsModal';
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserAccountProfile | null>(null);
+  const [accountDisabled, setAccountDisabled] = useState(false);
+
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [asyncError, setAsyncError] = useState<Error | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('gradebook');
+
+  const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [config, setConfig] = useState<AssessmentConfig>(INITIAL_CONFIG);
+
+  const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
+  const [selectedClassId, setSelectedClassId] = useState<string>('ALL_IN_GRADE');
+
+  const [studentModalOpen, setStudentModalOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [modalDefaultClassId, setModalDefaultClassId] =
+    useState<string>('ALL_IN_GRADE');
+  const [bulkPasteClass, setBulkPasteClass] = useState<ClassRoom | null>(null);
+
+  const pendingStudentTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingConfigTimerRef = useRef<number | null>(null);
+
+  const reportAsyncError = (err: unknown) => {
+    setAsyncError(err instanceof Error ? err : new Error(String(err)));
+  };
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+      setAccountDisabled(false);
+      if (!user) {
+        setWorkspaceReady(false);
+        setUserProfile(null);
+        setClasses([]);
+        setStudents([]);
+        setConfig(INITIAL_CONFIG);
+        setActiveTab('gradebook');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !currentUser) {
+      return;
+    }
+
+    let isCancelled = false;
+    let unsubscribeWorkspace: (() => void) | null = null;
+    let unsubscribeProfile: (() => void) | null = null;
+
+    const init = async () => {
+      setWorkspaceReady(false);
+      setAccountDisabled(false);
+      try {
+        const result = await ensureUserWorkspaceInitialized(currentUser);
+        if (isCancelled) return;
+
+        setUserProfile(result.profile);
+        if (result.disabled) {
+          setAccountDisabled(true);
+          return;
+        }
+
+        unsubscribeProfile = subscribeUserProfile(
+          currentUser.uid,
+          (liveProfile) => {
+            setUserProfile(liveProfile);
+          },
+          () => {
+            setAccountDisabled(true);
+          }
+        );
+
+        unsubscribeWorkspace = subscribeWorkspace(currentUser.uid, {
+          onConfig: (cloudConfig) => {
+            if (pendingConfigTimerRef.current !== null) return;
+            setConfig(cloudConfig);
+          },
+          onClasses: (cloudClasses) => {
+            setClasses(cloudClasses);
+          },
+          onStudents: (cloudStudents) => {
+            setStudents((prev) => {
+              if (pendingStudentTimersRef.current.size === 0) {
+                return cloudStudents;
+              }
+              const localMap = new Map(prev.map((s) => [s.id, s]));
+              return cloudStudents.map((cs) =>
+                pendingStudentTimersRef.current.has(cs.id) && localMap.has(cs.id)
+                  ? { ...cs, scores: localMap.get(cs.id)!.scores }
+                  : cs
+              );
+            });
+          },
+        });
+        setWorkspaceReady(true);
+      } catch (error) {
+        if (!isCancelled) {
+          reportAsyncError(error);
+        }
+      }
+    };
+
+    void init();
+
+    return () => {
+      isCancelled = true;
+      if (unsubscribeProfile) {
+        unsubscribeProfile();
+      }
+      if (unsubscribeWorkspace) {
+        unsubscribeWorkspace();
+      }
+      for (const timer of pendingStudentTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      pendingStudentTimersRef.current.clear();
+      if (pendingConfigTimerRef.current !== null) {
+        window.clearTimeout(pendingConfigTimerRef.current);
+        pendingConfigTimerRef.current = null;
+      }
+    };
+  }, [authReady, currentUser]);
+
+  // Keep selectedClassId valid within selectedGrade
+  useEffect(() => {
+    if (selectedClassId === 'ALL_IN_GRADE') return;
+    const cls = classes.find((c) => c.id === selectedClassId);
+    if (!cls || cls.grade !== selectedGrade) {
+      setSelectedClassId('ALL_IN_GRADE');
+    }
+  }, [classes, selectedGrade, selectedClassId]);
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+
+    const trimmedId = loginIdentifier.trim();
+    if (!trimmedId) {
+      setAuthError('Masukkan username atau email terlebih dahulu.');
+      return;
+    }
+    if (!loginPassword) {
+      setAuthError('Masukkan password terlebih dahulu.');
+      return;
+    }
+
+    const { email, isEmailInput } = resolveLoginIdentifierToEmail(trimmedId);
+    if (isEmailInput) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setAuthError('Format email tidak valid.');
+        return;
+      }
+    } else if (!/^[a-z0-9._-]+$/.test(trimmedId.toLowerCase())) {
+      setAuthError(
+        'Username hanya boleh berisi huruf, angka, titik (.), garis bawah (_), atau strip (-).'
+      );
+      return;
+    }
+
+    setIsSigningIn(true);
+    try {
+      await signInWithEmailAndPassword(auth, email, loginPassword);
+      setLoginPassword('');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (
+        msg.includes('auth/invalid-credential') ||
+        msg.includes('auth/user-not-found') ||
+        msg.includes('auth/wrong-password')
+      ) {
+        setAuthError('Username/email atau password salah.');
+      } else if (msg.includes('auth/operation-not-allowed')) {
+        setAuthError(
+          'Metode login Email/Password belum diaktifkan di Firebase Console.'
+        );
+      } else if (msg.includes('auth/too-many-requests')) {
+        setAuthError(
+          'Terlalu banyak percobaan login gagal. Coba beberapa saat lagi.'
+        );
+      } else if (msg.includes('auth/user-disabled')) {
+        setAuthError('Akun ini telah dinonaktifkan.');
+      } else {
+        setAuthError(`Gagal masuk: ${msg}`);
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      reportAsyncError(error);
+    }
+  };
+
+  if (asyncError) {
+    throw asyncError;
+  }
+
+  const handleSelectGrade = (grade: GradeLevel) => {
+    setSelectedGrade(grade);
+    setSelectedClassId('ALL_IN_GRADE');
+  };
+
+  const computeNextConfig = (
+    prev: AssessmentConfig,
+    updater: (prev: AssessmentConfig) => AssessmentConfig
+  ): AssessmentConfig => {
+    const next = updater(prev);
+
+    const nextRegressionByGrade: Record<
+      GradeLevel,
+      Record<string, RegressionBounds>
+    > = {
+      10: { ...(next.regressionByGrade?.[10] ?? {}) },
+      11: { ...(next.regressionByGrade?.[11] ?? {}) },
+      12: { ...(next.regressionByGrade?.[12] ?? {}) },
+    };
+
+    const nextUhTitlesByGrade: Record<GradeLevel, Record<string, string>> = {
+      10: { ...(next.uhTitlesByGrade?.[10] ?? {}) },
+      11: { ...(next.uhTitlesByGrade?.[11] ?? {}) },
+      12: { ...(next.uhTitlesByGrade?.[12] ?? {}) },
+    };
+
+    for (const grade of GRADE_LEVELS) {
+      const cols = getAssessmentColumns(next, grade);
+      for (const col of cols) {
+        if (!nextRegressionByGrade[grade][col.key]) {
+          nextRegressionByGrade[grade][col.key] = getDefaultBoundsForColumn(
+            col.key,
+            next.kkm
+          );
+        }
+      }
+      const gradeUhCount = next.uhCountByGrade?.[grade] ?? 0;
+      for (let i = 1; i <= gradeUhCount; i++) {
+        const key = `UH${i}`;
+        if (!nextUhTitlesByGrade[grade][key]) {
+          nextUhTitlesByGrade[grade][key] = `UH ${i}`;
+        }
+      }
+    }
+
+    const toggledExam =
+      next.hasPTS !== prev.hasPTS || next.hasPAS !== prev.hasPAS;
+    const wasDefaultFormula =
+      prev.formula === buildDefaultFormula(prev, selectedGrade);
+    const resolvedFormula =
+      toggledExam && wasDefaultFormula
+        ? buildDefaultFormula(next, selectedGrade)
+        : next.formula || buildDefaultFormula(next, selectedGrade);
+
+    return {
+      ...next,
+      uhTitlesByGrade: nextUhTitlesByGrade,
+      regressionByGrade: nextRegressionByGrade,
+      formula: resolvedFormula,
+    };
+  };
+
+  const handleUpdateConfig = (
+    updater: (prev: AssessmentConfig) => AssessmentConfig
+  ) => {
+    setConfig((prev) => {
+      const resolved = computeNextConfig(prev, updater);
+      if (currentUser) {
+        if (pendingConfigTimerRef.current !== null) {
+          window.clearTimeout(pendingConfigTimerRef.current);
+        }
+        pendingConfigTimerRef.current = window.setTimeout(() => {
+          pendingConfigTimerRef.current = null;
+          saveConfigDoc(currentUser.uid, resolved).catch(reportAsyncError);
+        }, 400);
+      }
+      return resolved;
+    });
+  };
+
+  // Students displayed in GradeBookView (either all in selectedGrade, or specific class in selectedGrade)
+  const visibleStudents = useMemo(() => {
+    const gradeClassIds = new Set(
+      classes.filter((c) => c.grade === selectedGrade).map((c) => c.id)
+    );
+    if (selectedClassId === 'ALL_IN_GRADE') {
+      return students.filter((s) => gradeClassIds.has(s.classId));
+    }
+    return students.filter(
+      (s) => s.classId === selectedClassId && gradeClassIds.has(s.classId)
+    );
+  }, [classes, students, selectedGrade, selectedClassId]);
+
+  // Pass ALL students so computeStudentRows pools min/max across ALL classes of the same Grade!
+  const computedVisibleRows = useMemo(
+    () => computeStudentRows(visibleStudents, classes, students, config),
+    [visibleStudents, classes, students, config]
+  );
+
+  const handleUpdateScore = (
+    studentId: string,
+    colKey: string,
+    value: number | null
+  ) => {
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id !== studentId) return s;
+        const nextScores = sanitizeScores({
+          ...s.scores,
+          [colKey]: value,
+        });
+        if (currentUser) {
+          const existingTimer = pendingStudentTimersRef.current.get(studentId);
+          if (existingTimer !== undefined) {
+            window.clearTimeout(existingTimer);
+          }
+          const timerId = window.setTimeout(() => {
+            pendingStudentTimersRef.current.delete(studentId);
+            updateStudentScoresDoc(currentUser.uid, studentId, nextScores).catch(
+              reportAsyncError
+            );
+          }, 400);
+          pendingStudentTimersRef.current.set(studentId, timerId);
+        }
+        return {
+          ...s,
+          scores: nextScores,
+        };
+      })
+    );
+  };
+
+  const handleBulkUpdateColumnScores = (
+    colKey: string,
+    updates: Array<{ studentId: string; value: number | null }>
+  ) => {
+    const updateMap = new Map(updates.map((u) => [u.studentId, u.value]));
+    const firestoreUpdates: Array<{
+      studentId: string;
+      scores: Record<string, number | null>;
+    }> = [];
+
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (!updateMap.has(s.id)) return s;
+        const existingTimer = pendingStudentTimersRef.current.get(s.id);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          pendingStudentTimersRef.current.delete(s.id);
+        }
+        const nextScores = sanitizeScores({
+          ...s.scores,
+          [colKey]: updateMap.get(s.id) ?? null,
+        });
+        firestoreUpdates.push({ studentId: s.id, scores: nextScores });
+        return {
+          ...s,
+          scores: nextScores,
+        };
+      })
+    );
+
+    if (currentUser && firestoreUpdates.length > 0) {
+      batchUpdateStudentsScoresDocs(currentUser.uid, firestoreUpdates).catch(
+        reportAsyncError
+      );
+    }
+  };
+
+  const handleDeleteUhColumn = (grade: GradeLevel, colKey: string) => {
+    const deletedIdx = Number(colKey.replace('UH', ''));
+    const currentCount = config.uhCountByGrade?.[grade] ?? 0;
+    if (
+      !Number.isInteger(deletedIdx) ||
+      deletedIdx < 1 ||
+      deletedIdx > currentCount
+    ) {
+      return;
+    }
+
+    const gradeClassIds = new Set(
+      classes.filter((c) => c.grade === grade).map((c) => c.id)
+    );
+
+    const firestoreStudentUpdates: Array<{
+      studentId: string;
+      scores: Record<string, number | null>;
+    }> = [];
+
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (!gradeClassIds.has(s.classId)) return s;
+        const existingTimer = pendingStudentTimersRef.current.get(s.id);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          pendingStudentTimersRef.current.delete(s.id);
+        }
+        const nextScores = { ...s.scores };
+        for (let i = deletedIdx; i < currentCount; i++) {
+          const nextKey = `UH${i + 1}`;
+          const curKey = `UH${i}`;
+          if (nextScores[nextKey] !== undefined) {
+            nextScores[curKey] = nextScores[nextKey];
+          } else {
+            delete nextScores[curKey];
+          }
+        }
+        delete nextScores[`UH${currentCount}`];
+        const cleanScores = sanitizeScores(nextScores);
+        firestoreStudentUpdates.push({ studentId: s.id, scores: cleanScores });
+        return { ...s, scores: cleanScores };
+      })
+    );
+
+    if (currentUser && firestoreStudentUpdates.length > 0) {
+      batchUpdateStudentsScoresDocs(
+        currentUser.uid,
+        firestoreStudentUpdates
+      ).catch(reportAsyncError);
+    }
+
+    handleUpdateConfig((prev) => {
+      const prevCount = prev.uhCountByGrade?.[grade] ?? 0;
+      if (deletedIdx < 1 || deletedIdx > prevCount) return prev;
+
+      const prevTitles = { ...(prev.uhTitlesByGrade?.[grade] ?? {}) };
+      const nextTitles: Record<string, string> = {};
+      for (let i = 1; i < deletedIdx; i++) {
+        const k = `UH${i}`;
+        nextTitles[k] = prevTitles[k] || `UH ${i}`;
+      }
+      for (let i = deletedIdx; i < prevCount; i++) {
+        const oldTitle = prevTitles[`UH${i + 1}`];
+        nextTitles[`UH${i}`] =
+          oldTitle && oldTitle !== `UH ${i + 1}` ? oldTitle : `UH ${i}`;
+      }
+
+      const prevReg = { ...(prev.regressionByGrade?.[grade] ?? {}) };
+      const nextReg: Record<string, RegressionBounds> = { ...prevReg };
+      for (let i = deletedIdx; i < prevCount; i++) {
+        const nextBounds = prevReg[`UH${i + 1}`];
+        if (nextBounds) {
+          nextReg[`UH${i}`] = nextBounds;
+        } else {
+          delete nextReg[`UH${i}`];
+        }
+      }
+      delete nextReg[`UH${prevCount}`];
+
+      return {
+        ...prev,
+        uhCountByGrade: {
+          ...prev.uhCountByGrade,
+          [grade]: Math.max(0, prevCount - 1),
+        },
+        uhTitlesByGrade: {
+          ...prev.uhTitlesByGrade,
+          [grade]: nextTitles,
+        },
+        regressionByGrade: {
+          ...prev.regressionByGrade,
+          [grade]: nextReg,
+        },
+      };
+    });
+  };
+
+  const handleSaveStudent = (data: {
+    id?: string;
+    nis: string;
+    name: string;
+    classId: string;
+    scores: Record<string, number | null>;
+  }) => {
+    const dupCheck = findDuplicateStudent(
+      students,
+      data.nis,
+      data.name,
+      data.classId,
+      data.id
+    );
+    if (dupCheck.isDuplicate) return;
+
+    const cleanScores = sanitizeScores(data.scores);
+
+    if (data.id) {
+      const updatedStudent: Student = {
+        id: data.id,
+        nis: data.nis,
+        name: data.name,
+        classId: data.classId,
+        scores: cleanScores,
+      };
+      setStudents((prev) =>
+        prev.map((s) => (s.id === data.id ? updatedStudent : s))
+      );
+      if (currentUser) {
+        updateStudentProfileDoc(currentUser.uid, updatedStudent).catch(
+          reportAsyncError
+        );
+      }
+      return;
+    }
+
+    const newStudent: Student = {
+      id: `std-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      nis: data.nis,
+      name: data.name,
+      classId: data.classId,
+      scores: cleanScores,
+    };
+    setStudents((prev) => [...prev, newStudent]);
+    if (currentUser) {
+      createStudentDoc(currentUser.uid, newStudent).catch(reportAsyncError);
+    }
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    const existingTimer = pendingStudentTimersRef.current.get(studentId);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      pendingStudentTimersRef.current.delete(studentId);
+    }
+    setStudents((prev) => prev.filter((s) => s.id !== studentId));
+    if (currentUser) {
+      deleteStudentDoc(currentUser.uid, studentId).catch(reportAsyncError);
+    }
+  };
+
+  const handleCreateClass = (data: {
+    name: string;
+    grade: GradeLevel;
+    subject: string;
+    kkm: number;
+  }) => {
+    const newClass: ClassRoom = {
+      id: `cls-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: data.name,
+      grade: data.grade,
+      subject: data.subject,
+      kkm: data.kkm,
+      createdAt: new Date().toISOString(),
+    };
+    setClasses((prev) => [...prev, newClass]);
+    setSelectedGrade(data.grade);
+    setSelectedClassId(newClass.id);
+    if (currentUser) {
+      createClassDoc(currentUser.uid, newClass).catch(reportAsyncError);
+    }
+  };
+
+  const handleUpdateClass = (
+    id: string,
+    data: { name: string; grade: GradeLevel; subject: string; kkm: number }
+  ) => {
+    setClasses((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, ...data } : c))
+    );
+    if (currentUser) {
+      updateClassDoc(currentUser.uid, id, data).catch(reportAsyncError);
+    }
+  };
+
+  const handleDeleteClass = (id: string) => {
+    if (classes.length <= 1) return;
+    const studentIdsInClass = students
+      .filter((s) => s.classId === id)
+      .map((s) => s.id);
+    for (const sid of studentIdsInClass) {
+      const existingTimer = pendingStudentTimersRef.current.get(sid);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        pendingStudentTimersRef.current.delete(sid);
+      }
+    }
+    setClasses((prev) => prev.filter((c) => c.id !== id));
+    setStudents((prev) => prev.filter((s) => s.classId !== id));
+    if (currentUser) {
+      deleteClassAndStudents(currentUser.uid, id, studentIdsInClass).catch(
+        reportAsyncError
+      );
+    }
+  };
+
+  const handleBulkAddStudents = (
+    classId: string,
+    items: Array<{ nis: string; name: string }>
+  ) => {
+    const addedStudents: Student[] = [];
+    const working = [...students];
+    for (const item of items) {
+      const dup = findDuplicateStudent(working, item.nis, item.name, classId);
+      if (!dup.isDuplicate) {
+        const created: Student = {
+          id: `std-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          nis: item.nis.trim(),
+          name: item.name.trim(),
+          classId,
+          scores: {},
+        };
+        working.push(created);
+        addedStudents.push(created);
+      }
+    }
+    if (addedStudents.length === 0) return;
+    setStudents(working);
+    if (currentUser) {
+      batchCreateStudentDocs(currentUser.uid, addedStudents).catch(
+        reportAsyncError
+      );
+    }
+  };
+
+  const openAddStudentModal = (preferredClassId?: string) => {
+    setEditingStudent(null);
+    const gradeFallback =
+      classes.find((c) => c.grade === selectedGrade)?.id ?? classes[0]?.id ?? '';
+    const resolvedClass =
+      preferredClassId && preferredClassId !== 'ALL_IN_GRADE'
+        ? preferredClassId
+        : selectedClassId !== 'ALL_IN_GRADE'
+        ? selectedClassId
+        : gradeFallback;
+    setModalDefaultClassId(resolvedClass);
+    setStudentModalOpen(true);
+  };
+
+  const openEditStudentModal = (student: Student) => {
+    setEditingStudent(student);
+    setModalDefaultClassId(student.classId);
+    setStudentModalOpen(true);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+        Memuat sesi akun...
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-8 shadow-sm">
+          <div className="border-b border-slate-100 pb-5">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+              Skala Akademik
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Masuk menggunakan username atau email serta password Anda.
+            </p>
+          </div>
+
+          <form onSubmit={handleSignIn} className="mt-6 space-y-4">
+            <div>
+              <label
+                htmlFor="login-identifier"
+                className="mb-1.5 block text-xs font-medium text-slate-700"
+              >
+                Username / Email
+              </label>
+              <input
+                id="login-identifier"
+                type="text"
+                value={loginIdentifier}
+                onChange={(e) => {
+                  setLoginIdentifier(e.target.value);
+                  setAuthError(null);
+                }}
+                placeholder="username atau email@domain.com"
+                autoComplete="username"
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="login-password"
+                className="mb-1.5 block text-xs font-medium text-slate-700"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="login-password"
+                  type={showLoginPassword ? 'text' : 'password'}
+                  value={loginPassword}
+                  onChange={(e) => {
+                    setLoginPassword(e.target.value);
+                    setAuthError(null);
+                  }}
+                  placeholder="Masukkan password"
+                  autoComplete="current-password"
+                  className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLoginPassword((prev) => !prev)}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                  aria-label={
+                    showLoginPassword ? 'Sembunyikan password' : 'Lihat password'
+                  }
+                >
+                  {showLoginPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {authError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSigningIn}
+              className="flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            >
+              <LogIn className="h-4 w-4" />
+              {isSigningIn ? 'Memeriksa...' : 'Masuk'}
+            </button>
+
+            <p className="pt-1 text-center text-[11px] text-slate-500">
+              Superadmin masuk menggunakan email dan password pada kolom di atas.
+            </p>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  if (accountDisabled) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
+          <h1 className="text-base font-semibold text-slate-900">
+            Akun Dinonaktifkan
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Akses akun Anda telah dinonaktifkan oleh Superadmin. Silakan hubungi
+            Superadmin untuk mengaktifkan kembali akun Anda.
+          </p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="mt-4 inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <LogOut className="h-4 w-4" />
+            Keluar
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!workspaceReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+        Menyiapkan data nilai dari Firestore...
+      </div>
+    );
+  }
+
+  const isSuperAdmin =
+    userProfile?.role === 'superadmin' ||
+    currentUser.email?.toLowerCase() === SUPERADMIN_EMAIL;
+
+  const navItems: { id: ActiveTab; label: string }[] = [
+    { id: 'gradebook', label: 'Buku Nilai' },
+    { id: 'regression', label: 'Formula' },
+    { id: 'classes', label: 'Manajemen Kelas' },
+    { id: 'excel', label: 'Ekspor & Impor' },
+    { id: 'settings', label: 'Setting' },
+    ...(isSuperAdmin
+      ? [{ id: 'users' as ActiveTab, label: 'Manajemen Akun' }]
+      : []),
+  ];
+
+  const userDisplayLabel =
+    userProfile?.displayName ||
+    userProfile?.username ||
+    currentUser.email ||
+    'Pengguna';
+
+  const hasCustomSubject =
+    Boolean(userProfile?.subjectRole) &&
+    userProfile?.subjectRole !== 'Superadmin';
+
+  const roleDisplayLabel = isSuperAdmin
+    ? hasCustomSubject
+      ? `Superadmin · ${userProfile?.subjectRole}`
+      : 'Superadmin'
+    : `Guru ${userProfile?.subjectRole ?? 'Matematika'}`;
+
+  const teacherDefaultSubject = hasCustomSubject
+    ? userProfile!.subjectRole
+    : 'Mata Pelajaran Umum';
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-6 py-3.5">
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('gradebook');
+            }}
+            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          >
+            Skala Akademik
+          </a>
+
+          <nav
+            className="hidden items-center gap-7 md:flex"
+            aria-label="Navigasi utama"
+          >
+            {navItems.map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`border-b-2 py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'border-blue-700 text-blue-700'
+                      : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span
+              className="hidden max-w-[240px] truncate text-xs font-medium text-slate-600 sm:inline"
+              title={`${userDisplayLabel} · ${roleDisplayLabel}`}
+            >
+              {userDisplayLabel} · {roleDisplayLabel}
+            </span>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Keluar akun"
+              aria-label="Keluar akun"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 overflow-x-auto border-t border-slate-100 px-6 py-2 md:hidden">
+          {navItems.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`border-b-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'border-blue-700 text-blue-700'
+                    : 'border-transparent text-slate-600'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1440px] px-6 py-8">
+        {activeTab === 'gradebook' && (
+          <GradeBookView
+            classes={classes}
+            students={students}
+            computedRows={computedVisibleRows}
+            config={config}
+            selectedGrade={selectedGrade}
+            selectedClassId={selectedClassId}
+            onSelectGrade={handleSelectGrade}
+            onSelectClass={setSelectedClassId}
+            onUpdateConfig={handleUpdateConfig}
+            onUpdateScore={handleUpdateScore}
+            onBulkUpdateScores={handleBulkUpdateColumnScores}
+            onDeleteUhColumn={handleDeleteUhColumn}
+            onAddStudentClick={() => openAddStudentModal()}
+          />
+        )}
+
+        {activeTab === 'regression' && (
+          <RegressionAndFormulaView
+            classes={classes}
+            students={students}
+            config={config}
+            selectedGrade={selectedGrade}
+            onSelectGrade={handleSelectGrade}
+            onUpdateConfig={handleUpdateConfig}
+          />
+        )}
+
+        {activeTab === 'classes' && (
+          <ClassManagementView
+            classes={classes}
+            students={students}
+            onCreateClass={handleCreateClass}
+            onUpdateClass={handleUpdateClass}
+            onDeleteClass={handleDeleteClass}
+            onBulkAddStudentsClick={(cls) => setBulkPasteClass(cls)}
+            onEditStudentClick={openEditStudentModal}
+            onDeleteStudent={handleDeleteStudent}
+            defaultSubject={teacherDefaultSubject}
+          />
+        )}
+
+        {activeTab === 'excel' && (
+          <ExcelTransferView
+            classes={classes}
+            students={students}
+            config={config}
+            defaultSubject={teacherDefaultSubject}
+            onImportComplete={(nextClasses, nextStudents) => {
+              const prevClasses = classes;
+              const prevStudents = students;
+              setClasses(nextClasses);
+              setStudents(nextStudents);
+              if (currentUser) {
+                applyExcelImportToFirestore(
+                  currentUser.uid,
+                  prevClasses,
+                  prevStudents,
+                  nextClasses,
+                  nextStudents
+                ).catch(reportAsyncError);
+              }
+            }}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            currentUser={currentUser}
+            userProfile={userProfile}
+            classes={classes}
+            onProfileUpdated={(patch) => {
+              setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
+            }}
+          />
+        )}
+
+        {activeTab === 'users' && isSuperAdmin && (
+          <UserManagementView currentUid={currentUser.uid} />
+        )}
+      </main>
+
+      <footer className="mt-12 border-t border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-6 py-4 text-xs text-slate-500 sm:flex-row sm:items-center">
+          <span>Skala Akademik · Sistem Konversi Nilai Guru</span>
+          <span>
+            Seluruh data tersimpan di Firestore · Konversi terpisah per tingkat
+            (Kelas 10, 11, 12)
+          </span>
+        </div>
+      </footer>
+
+      <StudentModal
+        isOpen={studentModalOpen}
+        onClose={() => setStudentModalOpen(false)}
+        onSave={handleSaveStudent}
+        classes={classes}
+        existingStudents={students}
+        config={config}
+        editingStudent={editingStudent}
+        defaultClassId={modalDefaultClassId}
+      />
+
+      <BulkPasteStudentsModal
+        isOpen={bulkPasteClass !== null}
+        onClose={() => setBulkPasteClass(null)}
+        targetClass={bulkPasteClass}
+        existingStudents={students}
+        onBulkAdd={handleBulkAddStudents}
+      />
+    </div>
+  );
+}

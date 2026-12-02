@@ -1,0 +1,1286 @@
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
+  updateProfile,
+  User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  Unsubscribe,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  createSecondaryAuthAccount,
+  db,
+  extractUsernameFromEmail,
+  handleFirestoreError,
+  OperationType,
+  SUPERADMIN_EMAIL,
+  USERNAME_AUTH_DOMAIN,
+} from '../firebase';
+import {
+  INITIAL_CLASSES,
+  INITIAL_CONFIG,
+  INITIAL_STUDENTS,
+} from '../data/seedData';
+import {
+  AssessmentConfig,
+  ClassRoom,
+  GradeLevel,
+  RegressionBounds,
+  RoundingMode,
+  Student,
+  TeacherSubjectRole,
+  UserAccountProfile,
+  UserRole,
+  UserSubjectRole,
+} from '../types/academic';
+import {
+  findDuplicateStudent,
+  getDefaultBoundsForColumn,
+  GRADE_LEVELS,
+  inferGradeFromClassName,
+} from '../utils/gradeMath';
+
+const ALLOWED_SCORE_KEYS = new Set([
+  'UH1',
+  'UH2',
+  'UH3',
+  'UH4',
+  'UH5',
+  'UH6',
+  'UH7',
+  'UH8',
+  'UH9',
+  'UH10',
+  'UH11',
+  'UH12',
+  'PTS',
+  'PAS',
+  'NILAI_SEBELUMNYA',
+]);
+
+const LEGACY_STORAGE_KEYS = [
+  'skala_akademik_classes_v2',
+  'skala_akademik_classes_v1',
+  'skala_akademik_students_v2',
+  'skala_akademik_students_v1',
+  'skala_akademik_config_v2',
+  'skala_akademik_config_v1',
+];
+
+function consumeLegacyLocalSeed(subjectRole: UserSubjectRole): {
+  classes: ClassRoom[];
+  students: Student[];
+  config: AssessmentConfig;
+} {
+  let classes: ClassRoom[] | null = null;
+  let students: Student[] | null = null;
+  let config: AssessmentConfig | null = null;
+
+  try {
+    const rawClasses =
+      localStorage.getItem('skala_akademik_classes_v2') ??
+      localStorage.getItem('skala_akademik_classes_v1');
+    if (rawClasses) {
+      const parsed = JSON.parse(rawClasses) as Array<Partial<ClassRoom>>;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        classes = parsed.map((c) => ({
+          id: c.id ?? `cls-${Math.random().toString(36).slice(2, 7)}`,
+          name: c.name ?? 'Kelas 10',
+          grade:
+            c.grade === 10 || c.grade === 11 || c.grade === 12
+              ? c.grade
+              : inferGradeFromClassName(c.name ?? ''),
+          subject: c.subject ?? 'Mata Pelajaran Umum',
+          kkm: typeof c.kkm === 'number' ? c.kkm : 75,
+          createdAt: c.createdAt ?? new Date().toISOString(),
+        }));
+      }
+    }
+
+    const rawStudents =
+      localStorage.getItem('skala_akademik_students_v2') ??
+      localStorage.getItem('skala_akademik_students_v1');
+    if (rawStudents) {
+      const parsed = JSON.parse(rawStudents) as Student[];
+      if (Array.isArray(parsed)) {
+        const clean: Student[] = [];
+        for (const s of parsed) {
+          const dup = findDuplicateStudent(clean, s.nis, s.name, s.classId);
+          if (!dup.isDuplicate) {
+            clean.push(s);
+          }
+        }
+        students = clean;
+      }
+    }
+
+    const rawConfig =
+      localStorage.getItem('skala_akademik_config_v2') ??
+      localStorage.getItem('skala_akademik_config_v1');
+    if (rawConfig) {
+      const parsed = JSON.parse(rawConfig) as Partial<AssessmentConfig> & {
+        uhCount?: number;
+        uhTitles?: Record<string, string>;
+        regressionByCol?: Record<string, RegressionBounds>;
+      };
+      const kkm =
+        typeof parsed.kkm === 'number' ? parsed.kkm : INITIAL_CONFIG.kkm;
+      const legacyCols = parsed.regressionByCol ?? {};
+      const legacyUhCount =
+        typeof parsed.uhCount === 'number' ? parsed.uhCount : 3;
+      const legacyUhTitles = parsed.uhTitles ?? {};
+
+      config = {
+        uhCountByGrade: {
+          10: parsed.uhCountByGrade?.[10] ?? legacyUhCount,
+          11: parsed.uhCountByGrade?.[11] ?? legacyUhCount,
+          12: parsed.uhCountByGrade?.[12] ?? legacyUhCount,
+        },
+        hasPTS:
+          typeof parsed.hasPTS === 'boolean'
+            ? parsed.hasPTS
+            : INITIAL_CONFIG.hasPTS,
+        hasPAS:
+          typeof parsed.hasPAS === 'boolean'
+            ? parsed.hasPAS
+            : INITIAL_CONFIG.hasPAS,
+        formula: parsed.formula || INITIAL_CONFIG.formula,
+        kkm,
+        uhTitlesByGrade: {
+          10: parsed.uhTitlesByGrade?.[10] ?? {
+            ...INITIAL_CONFIG.uhTitlesByGrade[10],
+            ...legacyUhTitles,
+          },
+          11: parsed.uhTitlesByGrade?.[11] ?? {
+            ...INITIAL_CONFIG.uhTitlesByGrade[11],
+            ...legacyUhTitles,
+          },
+          12: parsed.uhTitlesByGrade?.[12] ?? {
+            ...INITIAL_CONFIG.uhTitlesByGrade[12],
+            ...legacyUhTitles,
+          },
+        },
+        regressionByGrade: {
+          10: parsed.regressionByGrade?.[10] ?? {
+            ...INITIAL_CONFIG.regressionByGrade[10],
+            ...legacyCols,
+          },
+          11: parsed.regressionByGrade?.[11] ?? {
+            ...INITIAL_CONFIG.regressionByGrade[11],
+            ...legacyCols,
+          },
+          12: parsed.regressionByGrade?.[12] ?? {
+            ...INITIAL_CONFIG.regressionByGrade[12],
+            ...legacyCols,
+          },
+        },
+        roundingMode:
+          parsed.roundingMode === 'ROUND' ||
+          parsed.roundingMode === 'ROUNDUP' ||
+          parsed.roundingMode === 'ROUNDDOWN'
+            ? parsed.roundingMode
+            : 'none',
+        roundingDecimals:
+          typeof parsed.roundingDecimals === 'number'
+            ? Math.max(0, Math.min(2, Math.floor(parsed.roundingDecimals)))
+            : 0,
+      };
+    }
+
+    for (const key of LEGACY_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore localStorage read/cleanup failures
+  }
+
+  const defaultTeacherSubject =
+    subjectRole !== 'Superadmin' ? subjectRole : 'Matematika';
+
+  const seededClasses =
+    classes ??
+    INITIAL_CLASSES.map((c) => ({
+      ...c,
+      subject: defaultTeacherSubject,
+    }));
+
+  return {
+    classes: seededClasses,
+    students: students ?? INITIAL_STUDENTS,
+    config: config ?? INITIAL_CONFIG,
+  };
+}
+
+export function sanitizeDocId(rawId: string, prefix: string): string {
+  const cleaned = rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  if (cleaned.length > 0) return cleaned;
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function sanitizeUsername(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 64);
+}
+
+export function normalizeTeacherSubjectRole(val: unknown): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim().slice(0, 100);
+    if (trimmed && trimmed !== 'Superadmin') {
+      return trimmed;
+    }
+  }
+  return 'Matematika';
+}
+
+export function normalizeUserSubjectRole(
+  val: unknown,
+  role: UserRole
+): UserSubjectRole {
+  if (typeof val === 'string') {
+    const trimmed = val.trim().slice(0, 100);
+    if (trimmed) {
+      if (role === 'guru' && trimmed === 'Superadmin') {
+        return 'Matematika';
+      }
+      return trimmed;
+    }
+  }
+  return role === 'superadmin' ? 'Superadmin' : 'Matematika';
+}
+
+export function sanitizeScores(
+  scores: Record<string, number | null> | undefined
+): Record<string, number | null> {
+  const clean: Record<string, number | null> = {};
+  if (!scores) return clean;
+  for (const [key, val] of Object.entries(scores)) {
+    if (!ALLOWED_SCORE_KEYS.has(key)) continue;
+    if (val === null || val === undefined) {
+      clean[key] = null;
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      clean[key] = Math.max(0, Math.min(100, Math.round(val * 100) / 100));
+    }
+  }
+  return clean;
+}
+
+function clampString(val: string, fallback: string, maxLen: number): string {
+  const trimmed = (val ?? '').trim();
+  if (!trimmed) return fallback.slice(0, maxLen);
+  return trimmed.slice(0, maxLen);
+}
+
+function clampGrade(grade: number): GradeLevel {
+  return grade === 11 || grade === 12 ? grade : 10;
+}
+
+function clampKkm(kkm: number): number {
+  if (!Number.isFinite(kkm)) return 75;
+  return Math.max(0, Math.min(100, kkm));
+}
+
+function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
+  const kkm = clampKkm(config.kkm);
+  const uhCountByGrade: Record<'10' | '11' | '12', number> = {
+    '10': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[10] ?? 3))),
+    '11': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[11] ?? 3))),
+    '12': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[12] ?? 3))),
+  };
+
+  const uhTitlesByGrade: Record<'10' | '11' | '12', Record<string, string>> = {
+    '10': {},
+    '11': {},
+    '12': {},
+  };
+  const regressionByGrade: Record<
+    '10' | '11' | '12',
+    Record<string, RegressionBounds>
+  > = {
+    '10': {},
+    '11': {},
+    '12': {},
+  };
+
+  for (const g of GRADE_LEVELS) {
+    const gKey = String(g) as '10' | '11' | '12';
+    const titles = config.uhTitlesByGrade?.[g] ?? {};
+    for (let i = 1; i <= 12; i++) {
+      const k = `UH${i}`;
+      if (titles[k] !== undefined) {
+        uhTitlesByGrade[gKey][k] = clampString(titles[k], `UH ${i}`, 40);
+      }
+    }
+
+    const reg = config.regressionByGrade?.[g] ?? {};
+    for (const [colKey, bounds] of Object.entries(reg)) {
+      if (!ALLOWED_SCORE_KEYS.has(colKey) || colKey === 'NILAI_SEBELUMNYA') continue;
+      if (Object.keys(regressionByGrade[gKey]).length >= 20) break;
+      const def = getDefaultBoundsForColumn(colKey, kkm);
+      regressionByGrade[gKey][colKey] = {
+        enabled: typeof bounds?.enabled === 'boolean' ? bounds.enabled : def.enabled,
+        lowerBound:
+          typeof bounds?.lowerBound === 'number' && Number.isFinite(bounds.lowerBound)
+            ? Math.max(0, Math.min(100, bounds.lowerBound))
+            : def.lowerBound,
+        upperBound:
+          typeof bounds?.upperBound === 'number' && Number.isFinite(bounds.upperBound)
+            ? Math.max(0, Math.min(100, bounds.upperBound))
+            : def.upperBound,
+      };
+    }
+  }
+
+  const validRounding: RoundingMode =
+    config.roundingMode === 'ROUND' ||
+    config.roundingMode === 'ROUNDUP' ||
+    config.roundingMode === 'ROUNDDOWN'
+      ? config.roundingMode
+      : 'none';
+
+  return {
+    ownerId,
+    uhCountByGrade,
+    hasPTS: Boolean(config.hasPTS),
+    hasPAS: Boolean(config.hasPAS),
+    formula: clampString(
+      config.formula || INITIAL_CONFIG.formula,
+      INITIAL_CONFIG.formula,
+      300
+    ),
+    kkm,
+    uhTitlesByGrade,
+    regressionByGrade,
+    roundingMode: validRounding,
+    roundingDecimals:
+      typeof config.roundingDecimals === 'number' &&
+      Number.isFinite(config.roundingDecimals)
+        ? Math.max(0, Math.min(2, Math.floor(config.roundingDecimals)))
+        : 0,
+  };
+}
+
+function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
+  const rawUhCount = (data.uhCountByGrade ?? {}) as Record<string, number>;
+  const rawTitles = (data.uhTitlesByGrade ?? {}) as Record<
+    string,
+    Record<string, string>
+  >;
+  const rawReg = (data.regressionByGrade ?? {}) as Record<
+    string,
+    Record<string, RegressionBounds>
+  >;
+  const roundingMode = data.roundingMode;
+
+  return {
+    uhCountByGrade: {
+      10: typeof rawUhCount['10'] === 'number' ? rawUhCount['10'] : 3,
+      11: typeof rawUhCount['11'] === 'number' ? rawUhCount['11'] : 3,
+      12: typeof rawUhCount['12'] === 'number' ? rawUhCount['12'] : 3,
+    },
+    hasPTS: typeof data.hasPTS === 'boolean' ? data.hasPTS : true,
+    hasPAS: typeof data.hasPAS === 'boolean' ? data.hasPAS : true,
+    formula:
+      typeof data.formula === 'string' && data.formula
+        ? data.formula
+        : INITIAL_CONFIG.formula,
+    kkm: typeof data.kkm === 'number' ? data.kkm : INITIAL_CONFIG.kkm,
+    uhTitlesByGrade: {
+      10: rawTitles['10'] ?? INITIAL_CONFIG.uhTitlesByGrade[10],
+      11: rawTitles['11'] ?? INITIAL_CONFIG.uhTitlesByGrade[11],
+      12: rawTitles['12'] ?? INITIAL_CONFIG.uhTitlesByGrade[12],
+    },
+    regressionByGrade: {
+      10: rawReg['10'] ?? INITIAL_CONFIG.regressionByGrade[10],
+      11: rawReg['11'] ?? INITIAL_CONFIG.regressionByGrade[11],
+      12: rawReg['12'] ?? INITIAL_CONFIG.regressionByGrade[12],
+    },
+    roundingMode:
+      roundingMode === 'ROUND' ||
+      roundingMode === 'ROUNDUP' ||
+      roundingMode === 'ROUNDDOWN'
+        ? roundingMode
+        : 'none',
+    roundingDecimals:
+      typeof data.roundingDecimals === 'number' ? data.roundingDecimals : 0,
+  };
+}
+
+function timestampToIso(ts: unknown): string {
+  if (ts instanceof Timestamp) {
+    return ts.toDate().toISOString();
+  }
+  if (typeof ts === 'string') return ts;
+  return new Date().toISOString();
+}
+
+export async function ensureUserWorkspaceInitialized(
+  user: User
+): Promise<{ profile: UserAccountProfile; disabled: boolean }> {
+  const uid = user.uid;
+  const userPath = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+  const settingsPath = `users/${uid}/settings/assessment`;
+  const settingsRef = doc(db, 'users', uid, 'settings', 'assessment');
+
+  const safeEmail = clampString(
+    (user.email || `${uid}@user.local`).toLowerCase(),
+    'guru@sekolah.id',
+    200
+  );
+  const isBootstrappedAdmin = safeEmail === SUPERADMIN_EMAIL;
+  const derivedUsername = extractUsernameFromEmail(safeEmail);
+  const defaultDisplayName = clampString(
+    user.displayName || (derivedUsername || safeEmail.split('@')[0] || 'Guru'),
+    'Guru',
+    120
+  );
+
+  let userData: Record<string, unknown> | null = null;
+  try {
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      userData = snap.data();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+
+  if (userData && userData.active === false) {
+    const disabledRole: UserRole =
+      userData.role === 'superadmin' ? 'superadmin' : 'guru';
+    return {
+      profile: {
+        uid,
+        username: String(userData.username ?? derivedUsername),
+        email: String(userData.email ?? safeEmail),
+        displayName: String(userData.displayName ?? defaultDisplayName),
+        role: disabledRole,
+        subjectRole: normalizeUserSubjectRole(userData.subjectRole, disabledRole),
+        provisionedBy:
+          userData.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+        active: false,
+      },
+      disabled: true,
+    };
+  }
+
+  let settingsExists = false;
+  if (userData) {
+    try {
+      const snap = await getDoc(settingsRef);
+      settingsExists = snap.exists();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, settingsPath);
+    }
+  }
+
+  let resolvedProfile: UserAccountProfile;
+
+  if (userData) {
+    const isLegacySchema =
+      typeof userData.role !== 'string' ||
+      typeof userData.provisionedBy !== 'string' ||
+      typeof userData.active !== 'boolean' ||
+      typeof userData.subjectRole !== 'string';
+
+    const resolvedRole: UserRole = isBootstrappedAdmin
+      ? 'superadmin'
+      : userData.role === 'superadmin'
+      ? 'superadmin'
+      : 'guru';
+
+    const resolvedSubjectRole = normalizeUserSubjectRole(
+      userData.subjectRole,
+      resolvedRole
+    );
+
+    const resolvedProvisionedBy: 'superadmin' | 'self' =
+      userData.provisionedBy === 'superadmin' ? 'superadmin' : 'self';
+
+    const resolvedDisplayName = clampString(
+      String(userData.displayName || defaultDisplayName),
+      defaultDisplayName,
+      120
+    );
+
+    const resolvedUsername = sanitizeUsername(
+      String(userData.username ?? derivedUsername)
+    );
+
+    try {
+      if (isLegacySchema) {
+        await updateDoc(userRef, {
+          username: resolvedUsername,
+          email: safeEmail,
+          displayName: resolvedDisplayName,
+          role: resolvedRole,
+          subjectRole: resolvedSubjectRole,
+          provisionedBy: resolvedProvisionedBy,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else if (
+        isBootstrappedAdmin &&
+        (userData.role !== 'superadmin' || userData.subjectRole !== 'Superadmin')
+      ) {
+        await updateDoc(userRef, {
+          email: safeEmail,
+          displayName: resolvedDisplayName,
+          role: 'superadmin',
+          subjectRole: 'Superadmin',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(userRef, {
+          email: safeEmail,
+          displayName: resolvedDisplayName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, userPath);
+    }
+
+    resolvedProfile = {
+      uid,
+      username: resolvedUsername,
+      email: safeEmail,
+      displayName: resolvedDisplayName,
+      role: resolvedRole,
+      subjectRole: resolvedSubjectRole,
+      provisionedBy: resolvedProvisionedBy,
+      active: true,
+    };
+  } else {
+    const initialRole: UserRole = isBootstrappedAdmin ? 'superadmin' : 'guru';
+    resolvedProfile = {
+      uid,
+      username: derivedUsername,
+      email: safeEmail,
+      displayName: defaultDisplayName,
+      role: initialRole,
+      subjectRole: initialRole === 'superadmin' ? 'Superadmin' : 'Matematika',
+      provisionedBy: 'self',
+      active: true,
+    };
+  }
+
+  // Ensure bootstrapped superadmin has an admins/{uid} entry
+  if (isBootstrappedAdmin) {
+    const adminRef = doc(db, 'admins', uid);
+    try {
+      const adminSnap = await getDoc(adminRef);
+      if (!adminSnap.exists()) {
+        await setDoc(adminRef, {
+          uid,
+          email: safeEmail,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `admins/${uid}`);
+    }
+  }
+
+  if (userData && settingsExists) {
+    return { profile: resolvedProfile, disabled: false };
+  }
+
+  // First-time Firestore initialization (migrates any legacy browser data once and removes localStorage)
+  const seed = consumeLegacyLocalSeed(resolvedProfile.subjectRole);
+
+  const classIdMap = new Map<string, string>();
+  const sanitizedClasses = seed.classes.map((cls) => {
+    const id = sanitizeDocId(cls.id, 'cls');
+    classIdMap.set(cls.id, id);
+    return {
+      id,
+      ownerId: uid,
+      name: clampString(cls.name, 'Kelas 10', 80),
+      grade: clampGrade(cls.grade),
+      subject: clampString(cls.subject, 'Matematika', 100),
+      kkm: clampKkm(cls.kkm),
+    };
+  });
+
+  const validClassIds = new Set(sanitizedClasses.map((c) => c.id));
+  const sanitizedStudents = seed.students
+    .map((std) => {
+      const mappedClassId =
+        classIdMap.get(std.classId) ?? sanitizeDocId(std.classId, 'cls');
+      return {
+        id: sanitizeDocId(std.id, 'std'),
+        ownerId: uid,
+        nis: clampString(std.nis, '0000', 40),
+        name: clampString(std.name, 'Murid', 120),
+        classId: mappedClassId,
+        scores: sanitizeScores(std.scores),
+      };
+    })
+    .filter((s) => validClassIds.has(s.classId));
+
+  try {
+    const batch = writeBatch(db);
+    if (!userData) {
+      batch.set(userRef, {
+        uid: resolvedProfile.uid,
+        username: resolvedProfile.username,
+        email: resolvedProfile.email,
+        displayName: resolvedProfile.displayName,
+        role: resolvedProfile.role,
+        subjectRole: resolvedProfile.subjectRole,
+        provisionedBy: resolvedProfile.provisionedBy,
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (!settingsExists) {
+      batch.set(settingsRef, {
+        ...sanitizeConfigPayload(seed.config, uid),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    for (const cls of sanitizedClasses) {
+      batch.set(doc(db, 'users', uid, 'classes', cls.id), {
+        ...cls,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+  }
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < sanitizedStudents.length; i += CHUNK_SIZE) {
+    const chunk = sanitizedStudents.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const std of chunk) {
+        batch.set(doc(db, 'users', uid, 'students', std.id), {
+          ...std,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${uid}/students`);
+    }
+  }
+
+  return { profile: resolvedProfile, disabled: false };
+}
+
+export function subscribeAllUsers(
+  onUsers: (users: UserAccountProfile[]) => void
+): () => void {
+  const usersQuery = query(
+    collection(db, 'users'),
+    where('role', 'in', ['superadmin', 'guru'])
+  );
+  return onSnapshot(
+    usersQuery,
+    (snapshot) => {
+      const list: UserAccountProfile[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const role: UserRole =
+          data.role === 'superadmin' ? 'superadmin' : 'guru';
+        return {
+          uid: String(data.uid ?? d.id),
+          username: String(data.username ?? ''),
+          email: String(data.email ?? ''),
+          displayName: String(data.displayName ?? ''),
+          role,
+          subjectRole: normalizeUserSubjectRole(data.subjectRole, role),
+          provisionedBy:
+            data.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+          active: data.active !== false,
+          createdAt: timestampToIso(data.createdAt),
+        };
+      });
+      list.sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'superadmin' ? -1 : 1;
+        return a.displayName.localeCompare(b.displayName, 'id');
+      });
+      onUsers(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'users');
+    }
+  );
+}
+
+export async function provisionTeacherAccount(input: {
+  mode: 'username' | 'email';
+  username: string;
+  email: string;
+  displayName: string;
+  subjectRole: TeacherSubjectRole;
+  password: string;
+}): Promise<UserAccountProfile> {
+  const cleanUsername = sanitizeUsername(input.username);
+  const cleanEmail =
+    input.mode === 'username'
+      ? `${cleanUsername}@${USERNAME_AUTH_DOMAIN}`
+      : clampString(input.email.toLowerCase(), '', 200);
+  const cleanDisplayName = clampString(
+    input.displayName,
+    cleanUsername || cleanEmail.split('@')[0] || 'Guru',
+    120
+  );
+  const cleanSubjectRole = normalizeTeacherSubjectRole(input.subjectRole);
+
+  const newUid = await createSecondaryAuthAccount(cleanEmail, input.password);
+  const userPath = `users/${newUid}`;
+
+  try {
+    await setDoc(doc(db, 'users', newUid), {
+      uid: newUid,
+      username: input.mode === 'username' ? cleanUsername : '',
+      email: cleanEmail,
+      displayName: cleanDisplayName,
+      role: 'guru',
+      subjectRole: cleanSubjectRole,
+      provisionedBy: 'superadmin',
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, userPath);
+  }
+
+  return {
+    uid: newUid,
+    username: input.mode === 'username' ? cleanUsername : '',
+    email: cleanEmail,
+    displayName: cleanDisplayName,
+    role: 'guru',
+    subjectRole: cleanSubjectRole,
+    provisionedBy: 'superadmin',
+    active: true,
+  };
+}
+
+export async function updateUserSubjectRole(
+  targetUid: string,
+  subjectRole: TeacherSubjectRole
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      subjectRole: normalizeTeacherSubjectRole(subjectRole),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleUserActiveStatus(
+  targetUid: string,
+  active: boolean
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserProfileDoc(targetUid: string): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  onProfile: (profile: UserAccountProfile) => void,
+  onDisabled: () => void
+): Unsubscribe {
+  const path = `users/${uid}`;
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snapshot) => {
+      if (!snapshot.exists()) return;
+      const data = snapshot.data();
+      const role: UserRole =
+        data.role === 'superadmin' ? 'superadmin' : 'guru';
+      const profile: UserAccountProfile = {
+        uid: String(data.uid ?? uid),
+        username: String(data.username ?? ''),
+        email: String(data.email ?? ''),
+        displayName: String(data.displayName ?? ''),
+        role,
+        subjectRole: normalizeUserSubjectRole(data.subjectRole, role),
+        provisionedBy:
+          data.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+        active: data.active !== false,
+        createdAt: timestampToIso(data.createdAt),
+      };
+      if (!profile.active) {
+        onDisabled();
+        return;
+      }
+      onProfile(profile);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function updateOwnProfileName(
+  user: User,
+  nextName: string
+): Promise<string> {
+  const cleanName = clampString(nextName, 'Guru', 120);
+  const path = `users/${user.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      displayName: cleanName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  try {
+    await updateProfile(user, { displayName: cleanName });
+  } catch {
+    // Firestore is authoritative for displayName
+  }
+  return cleanName;
+}
+
+export async function updateOwnSubjectAndClasses(
+  uid: string,
+  role: UserRole,
+  nextSubject: string,
+  classIds: string[]
+): Promise<string> {
+  const cleanSubject = clampString(nextSubject, 'Matematika', 100);
+  const resolvedSubject =
+    role === 'guru' && cleanSubject === 'Superadmin'
+      ? 'Matematika'
+      : cleanSubject;
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      subjectRole: resolvedSubject,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  if (classIds.length > 0) {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < classIds.length; i += CHUNK_SIZE) {
+      const chunk = classIds.slice(i, i + CHUNK_SIZE);
+      try {
+        const batch = writeBatch(db);
+        for (const classId of chunk) {
+          batch.update(doc(db, 'users', uid, 'classes', classId), {
+            subject: resolvedSubject,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/classes`);
+      }
+    }
+  }
+
+  return resolvedSubject;
+}
+
+export async function changeOwnPassword(
+  user: User,
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  if (!user.email) {
+    throw new Error('Akun ini tidak memiliki alamat email yang valid.');
+  }
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+  await updatePassword(user, newPassword);
+}
+
+export function subscribeWorkspace(
+  uid: string,
+  callbacks: {
+    onConfig: (config: AssessmentConfig) => void;
+    onClasses: (classes: ClassRoom[]) => void;
+    onStudents: (students: Student[]) => void;
+  }
+): () => void {
+  const settingsPath = `users/${uid}/settings/assessment`;
+  const classesPath = `users/${uid}/classes`;
+  const studentsPath = `users/${uid}/students`;
+
+  const unsubSettings: Unsubscribe = onSnapshot(
+    doc(db, 'users', uid, 'settings', 'assessment'),
+    (snapshot) => {
+      if (snapshot.exists()) {
+        callbacks.onConfig(mapDocToConfig(snapshot.data()));
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, settingsPath);
+    }
+  );
+
+  const classesQuery = query(
+    collection(db, 'users', uid, 'classes'),
+    where('ownerId', '==', uid)
+  );
+  const unsubClasses: Unsubscribe = onSnapshot(
+    classesQuery,
+    (snapshot) => {
+      const list: ClassRoom[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id ?? d.id),
+          name: String(data.name ?? 'Kelas'),
+          grade: clampGrade(Number(data.grade ?? 10)),
+          subject: String(data.subject ?? 'Mata Pelajaran Umum'),
+          kkm: typeof data.kkm === 'number' ? data.kkm : 75,
+          createdAt: timestampToIso(data.createdAt),
+        };
+      });
+      list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      callbacks.onClasses(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, classesPath);
+    }
+  );
+
+  const studentsQuery = query(
+    collection(db, 'users', uid, 'students'),
+    where('ownerId', '==', uid)
+  );
+  const unsubStudents: Unsubscribe = onSnapshot(
+    studentsQuery,
+    (snapshot) => {
+      const list: Student[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id ?? d.id),
+          nis: String(data.nis ?? ''),
+          name: String(data.name ?? ''),
+          classId: String(data.classId ?? ''),
+          scores: sanitizeScores(
+            (data.scores ?? {}) as Record<string, number | null>
+          ),
+        };
+      });
+      list.sort((a, b) => a.name.localeCompare(b.name, 'id'));
+      callbacks.onStudents(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, studentsPath);
+    }
+  );
+
+  return () => {
+    unsubSettings();
+    unsubClasses();
+    unsubStudents();
+  };
+}
+
+export async function saveConfigDoc(
+  uid: string,
+  config: AssessmentConfig
+): Promise<void> {
+  const path = `users/${uid}/settings/assessment`;
+  try {
+    const payload = sanitizeConfigPayload(config, uid);
+    await updateDoc(doc(db, 'users', uid, 'settings', 'assessment'), {
+      uhCountByGrade: payload.uhCountByGrade,
+      hasPTS: payload.hasPTS,
+      hasPAS: payload.hasPAS,
+      formula: payload.formula,
+      kkm: payload.kkm,
+      uhTitlesByGrade: payload.uhTitlesByGrade,
+      regressionByGrade: payload.regressionByGrade,
+      roundingMode: payload.roundingMode,
+      roundingDecimals: payload.roundingDecimals,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function createClassDoc(
+  uid: string,
+  cls: ClassRoom
+): Promise<void> {
+  const safeId = sanitizeDocId(cls.id, 'cls');
+  const path = `users/${uid}/classes/${safeId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'classes', safeId), {
+      id: safeId,
+      ownerId: uid,
+      name: clampString(cls.name, 'Kelas Baru', 80),
+      grade: clampGrade(cls.grade),
+      subject: clampString(cls.subject, 'Mata Pelajaran Umum', 100),
+      kkm: clampKkm(cls.kkm),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateClassDoc(
+  uid: string,
+  classId: string,
+  data: { name: string; grade: GradeLevel; subject: string; kkm: number }
+): Promise<void> {
+  const path = `users/${uid}/classes/${classId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'classes', classId), {
+      name: clampString(data.name, 'Kelas', 80),
+      grade: clampGrade(data.grade),
+      subject: clampString(data.subject, 'Mata Pelajaran Umum', 100),
+      kkm: clampKkm(data.kkm),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteClassAndStudents(
+  uid: string,
+  classId: string,
+  studentIdsInClass: string[]
+): Promise<void> {
+  const path = `users/${uid}/classes/${classId}`;
+  try {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < studentIdsInClass.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const sid of studentIdsInClass.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(doc(db, 'users', uid, 'students', sid));
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'users', uid, 'classes', classId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createStudentDoc(
+  uid: string,
+  student: Student
+): Promise<void> {
+  const safeId = sanitizeDocId(student.id, 'std');
+  const path = `users/${uid}/students/${safeId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'students', safeId), {
+      id: safeId,
+      ownerId: uid,
+      nis: clampString(student.nis, '0000', 40),
+      name: clampString(student.name, 'Murid', 120),
+      classId: sanitizeDocId(student.classId, 'cls'),
+      scores: sanitizeScores(student.scores),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateStudentProfileDoc(
+  uid: string,
+  student: Student
+): Promise<void> {
+  const path = `users/${uid}/students/${student.id}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'students', student.id), {
+      nis: clampString(student.nis, '0000', 40),
+      name: clampString(student.name, 'Murid', 120),
+      classId: sanitizeDocId(student.classId, 'cls'),
+      scores: sanitizeScores(student.scores),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateStudentScoresDoc(
+  uid: string,
+  studentId: string,
+  scores: Record<string, number | null>
+): Promise<void> {
+  const path = `users/${uid}/students/${studentId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'students', studentId), {
+      scores: sanitizeScores(scores),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function batchUpdateStudentsScoresDocs(
+  uid: string,
+  updates: Array<{ studentId: string; scores: Record<string, number | null> }>
+): Promise<void> {
+  if (updates.length === 0) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+    const chunk = updates.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        batch.update(doc(db, 'users', uid, 'students', item.studentId), {
+          scores: sanitizeScores(item.scores),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/students`);
+    }
+  }
+}
+
+export async function batchCreateStudentDocs(
+  uid: string,
+  students: Student[]
+): Promise<void> {
+  if (students.length === 0) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < students.length; i += CHUNK_SIZE) {
+    const chunk = students.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const s of chunk) {
+        const safeId = sanitizeDocId(s.id, 'std');
+        batch.set(doc(db, 'users', uid, 'students', safeId), {
+          id: safeId,
+          ownerId: uid,
+          nis: clampString(s.nis, '0000', 40),
+          name: clampString(s.name, 'Murid', 120),
+          classId: sanitizeDocId(s.classId, 'cls'),
+          scores: sanitizeScores(s.scores),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/students`);
+    }
+  }
+}
+
+export async function deleteStudentDoc(
+  uid: string,
+  studentId: string
+): Promise<void> {
+  const path = `users/${uid}/students/${studentId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'students', studentId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function applyExcelImportToFirestore(
+  uid: string,
+  prevClasses: ClassRoom[],
+  prevStudents: Student[],
+  nextClasses: ClassRoom[],
+  nextStudents: Student[]
+): Promise<void> {
+  const prevClassIds = new Set(prevClasses.map((c) => c.id));
+  const newClasses = nextClasses.filter((c) => !prevClassIds.has(c.id));
+
+  const prevStudentMap = new Map(prevStudents.map((s) => [s.id, s]));
+  const newStudents: Student[] = [];
+  const updatedStudents: Student[] = [];
+
+  for (const s of nextStudents) {
+    const existing = prevStudentMap.get(s.id);
+    if (!existing) {
+      newStudents.push(s);
+    } else if (JSON.stringify(existing.scores) !== JSON.stringify(s.scores)) {
+      updatedStudents.push(s);
+    }
+  }
+
+  if (newClasses.length > 0) {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < newClasses.length; i += CHUNK_SIZE) {
+      const chunk = newClasses.slice(i, i + CHUNK_SIZE);
+      try {
+        const batch = writeBatch(db);
+        for (const cls of chunk) {
+          const safeId = sanitizeDocId(cls.id, 'cls');
+          batch.set(doc(db, 'users', uid, 'classes', safeId), {
+            id: safeId,
+            ownerId: uid,
+            name: clampString(cls.name, 'Kelas Baru', 80),
+            grade: clampGrade(cls.grade),
+            subject: clampString(cls.subject, 'Mata Pelajaran Umum', 100),
+            kkm: clampKkm(cls.kkm),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `users/${uid}/classes`);
+      }
+    }
+  }
+
+  await batchCreateStudentDocs(uid, newStudents);
+  await batchUpdateStudentsScoresDocs(
+    uid,
+    updatedStudents.map((s) => ({ studentId: s.id, scores: s.scores }))
+  );
+}

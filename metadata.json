@@ -1,0 +1,6 @@
+{
+  "name": "Skala Akademik",
+  "description": "Sistem konversi nilai akademik guru dengan manajemen kelas, konfigurasi UH/PTS/PAS, formula nilai akhir, regresi linier otomatis, dan ekspor-impor Excel bebas duplikasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

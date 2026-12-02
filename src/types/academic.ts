@@ -1,0 +1,123 @@
+export type GradeLevel = 10 | 11 | 12;
+
+export interface ClassRoom {
+  id: string;
+  name: string;
+  grade: GradeLevel;
+  subject: string;
+  kkm: number;
+  createdAt: string;
+}
+
+export interface Student {
+  id: string;
+  nis: string;
+  name: string;
+  classId: string;
+  scores: Record<string, number | null>;
+}
+
+export interface RegressionBounds {
+  enabled: boolean;
+  lowerBound: number;
+  upperBound: number;
+}
+
+export type RoundingMode = 'none' | 'ROUND' | 'ROUNDUP' | 'ROUNDDOWN';
+
+export interface AssessmentConfig {
+  uhCountByGrade: Record<GradeLevel, number>;
+  hasPTS: boolean;
+  hasPAS: boolean;
+  formula: string;
+  kkm: number;
+  uhTitlesByGrade: Record<GradeLevel, Record<string, string>>;
+  regressionByGrade: Record<GradeLevel, Record<string, RegressionBounds>>;
+  roundingMode?: RoundingMode;
+  roundingDecimals?: number;
+}
+
+export interface AssessmentColumn {
+  key: string;
+  label: string;
+  shortLabel: string;
+  type: 'UH' | 'PTS' | 'PAS';
+}
+
+export interface ColumnStats {
+  count: number;
+  min: number;
+  max: number;
+  mean: number;
+  stdDev: number;
+}
+
+export interface ColumnRecommendation {
+  colKey: string;
+  label: string;
+  stats: ColumnStats;
+  recommendedLower: number;
+  recommendedUpper: number;
+  reason: string;
+}
+
+export interface ComputedStudentRow {
+  student: Student;
+  className: string;
+  grade: GradeLevel;
+  rawScores: Record<string, number | null>;
+  convertedScores: Record<string, number | null>;
+  nilaiAkhir: number | null;
+  nilaiSebelumnya: number | null;
+  selisih: number | null;
+}
+
+export type DuplicateStrategy = 'skip' | 'update';
+
+export interface ParsedExcelPreviewRow {
+  rowNumber: number;
+  nis: string;
+  name: string;
+  className: string;
+  grade: GradeLevel;
+  scores: Record<string, number | null>;
+  status: 'new' | 'duplicate_existing' | 'duplicate_in_file' | 'filtered_out' | 'invalid';
+  statusDetail: string;
+}
+
+export interface ImportReport {
+  totalRows: number;
+  added: number;
+  updated: number;
+  skippedDuplicates: number;
+  filteredOut: number;
+  invalidRows: number;
+  createdClasses: string[];
+}
+
+export type ActiveTab = 'gradebook' | 'regression' | 'classes' | 'excel' | 'settings' | 'users';
+
+export type UserRole = 'superadmin' | 'guru';
+
+export type TeacherSubjectRole = 'Fisika' | 'Kimia' | 'Biologi' | 'Matematika';
+export type UserSubjectRole = TeacherSubjectRole | 'Superadmin' | (string & {});
+
+export const TEACHER_SUBJECT_ROLES: TeacherSubjectRole[] = [
+  'Fisika',
+  'Kimia',
+  'Biologi',
+  'Matematika',
+];
+
+export interface UserAccountProfile {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  subjectRole: UserSubjectRole;
+  provisionedBy: 'superadmin' | 'self';
+  active: boolean;
+  createdAt?: string;
+}
+

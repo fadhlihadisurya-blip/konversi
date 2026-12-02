@@ -1,0 +1,407 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedSuperAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'fadhlihadisurya@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        isBootstrappedSuperAdminEmail()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isActiveAccount(userId) {
+      return !exists(/databases/$(database)/documents/users/$(userId))
+        || get(/databases/$(database)/documents/users/$(userId)).data.active == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && isActiveAccount(userId);
+    }
+
+    function isOwnerForList(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && existing().ownerId == request.auth.uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAdminEntry(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == adminId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'username', 'email', 'displayName', 'role', 'subjectRole',
+          'provisionedBy', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'email', 'displayName', 'role', 'subjectRole',
+          'provisionedBy', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.username is string
+        && data.username.size() <= 64
+        && data.username.matches('^[a-z0-9._\\-]*$')
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role in ['superadmin', 'guru']
+        && data.subjectRole is string
+        && data.subjectRole.size() >= 1
+        && data.subjectRole.size() <= 100
+        && data.provisionedBy is string
+        && data.provisionedBy.size() <= 20
+        && data.provisionedBy in ['superadmin', 'self']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
+          'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
+          'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.uhCountByGrade is map
+        && data.uhCountByGrade.keys().hasAll(['10', '11', '12'])
+        && data.uhCountByGrade.keys().hasOnly(['10', '11', '12'])
+        && data.uhCountByGrade['10'] is int && data.uhCountByGrade['10'] >= 0 && data.uhCountByGrade['10'] <= 12
+        && data.uhCountByGrade['11'] is int && data.uhCountByGrade['11'] >= 0 && data.uhCountByGrade['11'] <= 12
+        && data.uhCountByGrade['12'] is int && data.uhCountByGrade['12'] >= 0 && data.uhCountByGrade['12'] <= 12
+        && data.hasPTS is bool
+        && data.hasPAS is bool
+        && data.formula is string
+        && data.formula.size() >= 1
+        && data.formula.size() <= 300
+        && data.kkm is number
+        && data.kkm >= 0
+        && data.kkm <= 100
+        && data.uhTitlesByGrade is map
+        && data.uhTitlesByGrade.keys().hasAll(['10', '11', '12'])
+        && data.uhTitlesByGrade.keys().hasOnly(['10', '11', '12'])
+        && data.uhTitlesByGrade['10'] is map && data.uhTitlesByGrade['10'].size() <= 15
+        && data.uhTitlesByGrade['11'] is map && data.uhTitlesByGrade['11'].size() <= 15
+        && data.uhTitlesByGrade['12'] is map && data.uhTitlesByGrade['12'].size() <= 15
+        && data.regressionByGrade is map
+        && data.regressionByGrade.keys().hasAll(['10', '11', '12'])
+        && data.regressionByGrade.keys().hasOnly(['10', '11', '12'])
+        && data.regressionByGrade['10'] is map && data.regressionByGrade['10'].size() <= 20
+        && data.regressionByGrade['11'] is map && data.regressionByGrade['11'].size() <= 20
+        && data.regressionByGrade['12'] is map && data.regressionByGrade['12'].size() <= 20
+        && data.roundingMode is string
+        && data.roundingMode.size() <= 16
+        && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
+        && data.roundingDecimals is int
+        && data.roundingDecimals >= 0
+        && data.roundingDecimals <= 2
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassRoom(data, userId, classId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && isValidId(data.id)
+        && data.id == classId
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.grade is int
+        && data.grade in [10, 11, 12]
+        && data.subject is string
+        && data.subject.size() >= 1
+        && data.subject.size() <= 100
+        && data.kkm is number
+        && data.kkm >= 0
+        && data.kkm <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data, userId, studentId) {
+      return data.keys().hasAll(['id', 'ownerId', 'nis', 'name', 'classId', 'scores', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nis', 'name', 'classId', 'scores', 'createdAt', 'updatedAt'])
+        && data.id is string
+        && isValidId(data.id)
+        && data.id == studentId
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.nis is string
+        && data.nis.size() >= 1
+        && data.nis.size() <= 40
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.classId is string
+        && isValidId(data.classId)
+        && data.scores is map
+        && data.scores.size() <= 15
+        && data.scores.keys().hasOnly([
+          'UH1', 'UH2', 'UH3', 'UH4', 'UH5', 'UH6',
+          'UH7', 'UH8', 'UH9', 'UH10', 'UH11', 'UH12',
+          'PTS', 'PAS', 'NILAI_SEBELUMNYA'
+        ])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isSuperAdmin() || (isSignedIn() && request.auth.uid == adminId));
+      allow list: if false;
+      allow create: if isValidId(adminId)
+        && isSuperAdmin()
+        && isValidAdminEntry(incoming(), adminId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(adminId)
+        && isSuperAdmin()
+        && isValidAdminEntry(incoming(), adminId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isSuperAdmin() && adminId != request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId)
+        && (
+          (isSignedIn() && request.auth.uid == userId)
+          || isSuperAdmin()
+        );
+      allow list: if isBootstrappedSuperAdminEmail() && existing().role in ['superadmin', 'guru'];
+      allow create: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Superadmin provisioning a teacher or self profile
+          (
+            isSuperAdmin()
+            && (
+              (userId == request.auth.uid && incoming().role == 'superadmin' && incoming().subjectRole == 'Superadmin')
+              || (userId != request.auth.uid && incoming().role == 'guru' && incoming().provisionedBy == 'superadmin' && incoming().subjectRole != 'Superadmin')
+            )
+          )
+          ||
+          // Tier 2: Authenticated non-admin self-registration (strictly role='guru', provisionedBy='self', active=true)
+          (
+            isSignedIn()
+            && request.auth.uid == userId
+            && incoming().role == 'guru'
+            && incoming().subjectRole != 'Superadmin'
+            && incoming().provisionedBy == 'self'
+            && incoming().active == true
+          )
+        );
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Superadmin can manage teacher profile status/role/subjectRole/displayName or migrate legacy profile
+          (
+            isSuperAdmin()
+            && (
+              (
+                'provisionedBy' in existing() && 'subjectRole' in existing()
+                && incoming().provisionedBy == existing().provisionedBy
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'username', 'email', 'displayName', 'role', 'subjectRole', 'active', 'updatedAt'
+                ])
+              )
+              ||
+              (
+                (!('provisionedBy' in existing()) || !('subjectRole' in existing()))
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'username', 'email', 'displayName', 'role', 'subjectRole', 'provisionedBy', 'active', 'updatedAt'
+                ])
+              )
+            )
+          )
+          ||
+          // Owner can update displayName/email/subjectRole (without escalating role/active/provisionedBy)
+          (
+            isOwner(userId)
+            && (
+              (
+                'role' in existing() && 'subjectRole' in existing()
+                && incoming().role == existing().role
+                && incoming().provisionedBy == existing().provisionedBy
+                && incoming().active == existing().active
+                && (incoming().role == 'superadmin' || incoming().subjectRole != 'Superadmin')
+                && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'subjectRole', 'updatedAt'])
+              )
+              ||
+              (
+                (!('role' in existing()) || !('subjectRole' in existing()))
+                && (
+                  ('role' in existing() && incoming().role == existing().role)
+                  || (!('role' in existing()) && incoming().role == 'guru')
+                )
+                && (
+                  ('provisionedBy' in existing() && incoming().provisionedBy == existing().provisionedBy)
+                  || (!('provisionedBy' in existing()) && incoming().provisionedBy == 'self')
+                )
+                && (
+                  ('active' in existing() && incoming().active == existing().active)
+                  || (!('active' in existing()) && incoming().active == true)
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'username', 'email', 'displayName', 'role', 'subjectRole', 'provisionedBy', 'active', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId)
+          && isValidId(settingId)
+          && settingId == 'assessment'
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isOwner(userId)
+          && isValidId(settingId)
+          && settingId == 'assessment'
+          && isValidAssessmentConfig(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isOwner(userId)
+          && isValidId(settingId)
+          && settingId == 'assessment'
+          && isValidAssessmentConfig(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
+            'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
+            'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /classes/{classId} {
+        allow get: if isOwner(userId)
+          && isValidId(classId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isOwnerForList(userId);
+        allow create: if isOwner(userId)
+          && isValidId(classId)
+          && isValidClassRoom(incoming(), userId, classId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isOwner(userId)
+          && isValidId(classId)
+          && isValidClassRoom(incoming(), userId, classId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'grade', 'subject', 'kkm', 'updatedAt']);
+        allow delete: if isOwner(userId)
+          && isValidId(classId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      match /students/{studentId} {
+        allow get: if isOwner(userId)
+          && isValidId(studentId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isOwnerForList(userId);
+        allow create: if isOwner(userId)
+          && isValidId(studentId)
+          && isValidStudent(incoming(), userId, studentId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId))
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/classes/$(incoming().classId));
+        allow update: if isOwner(userId)
+          && isValidId(studentId)
+          && isValidStudent(incoming(), userId, studentId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            incoming().classId == existing().classId
+            || existsAfter(/databases/$(database)/documents/users/$(userId)/classes/$(incoming().classId))
+          )
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['scores', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'classId', 'scores', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId)
+          && isValidId(studentId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

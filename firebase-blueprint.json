@@ -1,0 +1,340 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated teacher or superadmin profile isolated under users/{userId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._\\-]*$",
+          "description": "Normalized login username (optional for email-only accounts)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "User login email address (PII, strictly owner or superadmin read)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["superadmin", "guru"],
+          "maxLength": 20,
+          "description": "Application access role ('superadmin' or 'guru')."
+        },
+        "subjectRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Assigned teacher subject (e.g., Fisika, Kimia, Biologi, Matematika, or custom subject) or Superadmin."
+        },
+        "provisionedBy": {
+          "type": "string",
+          "enum": ["superadmin", "self"],
+          "maxLength": 20,
+          "description": "Indicates whether the account was provisioned by superadmin or self."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the account is active and permitted to access data."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "displayName",
+        "role",
+        "subjectRole",
+        "provisionedBy",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminEntry": {
+      "title": "AdminEntry",
+      "description": "Explicit superadmin allowlist document keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Superadmin Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Superadmin email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was updated."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AssessmentConfig": {
+      "title": "AssessmentConfig",
+      "description": "Per-teacher assessment configuration (UH counts, PTS/PAS flags, formula, rounding, per-grade regression bounds).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "uhCountByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to integer UH column count (0..12)."
+        },
+        "hasPTS": {
+          "type": "boolean",
+          "description": "Whether PTS column is active."
+        },
+        "hasPAS": {
+          "type": "boolean",
+          "description": "Whether PAS column is active."
+        },
+        "formula": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Final score formula expression."
+        },
+        "kkm": {
+          "type": "number",
+          "description": "Default KKM threshold (0..100)."
+        },
+        "uhTitlesByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to UH column title maps."
+        },
+        "regressionByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to linear regression bounds maps."
+        },
+        "roundingMode": {
+          "type": "string",
+          "enum": ["none", "ROUND", "ROUNDUP", "ROUNDDOWN"],
+          "maxLength": 16,
+          "description": "Rounding mode for final grade."
+        },
+        "roundingDecimals": {
+          "type": "number",
+          "description": "Decimal places for rounding (0..2)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "uhCountByGrade",
+        "hasPTS",
+        "hasPAS",
+        "formula",
+        "kkm",
+        "uhTitlesByGrade",
+        "regressionByGrade",
+        "roundingMode",
+        "roundingDecimals",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassRoom": {
+      "title": "ClassRoom",
+      "description": "A school class belonging to a teacher.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Class document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Class display name (e.g., X IPA 1)."
+        },
+        "grade": {
+          "type": "number",
+          "enum": [10, 11, 12],
+          "description": "Grade level (10, 11, or 12)."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Subject name."
+        },
+        "kkm": {
+          "type": "number",
+          "description": "Minimum passing score (0..100)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when class was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when class was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "grade",
+        "subject",
+        "kkm",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "A student record and their assessment scores belonging to a teacher and class.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Student document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner teacher UID."
+        },
+        "nis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Student identification number (NIS)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Student full name."
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Referenced ClassRoom document ID."
+        },
+        "scores": {
+          "type": "object",
+          "description": "Map of assessment column keys (UH1..UH12, PTS, PAS, NILAI_SEBELUMNYA) to numeric or null scores."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when student was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when student was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "nis",
+        "name",
+        "classId",
+        "scores",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminEntry" },
+      "description": "Trusted superadmin UID allowlist."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated teacher/superadmin profile document (PII isolated to owner & superadmin)."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AssessmentConfig" },
+      "description": "Teacher assessment configuration document (settingId == 'assessment')."
+    },
+    "/users/{userId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassRoom" },
+      "description": "Classes managed by the teacher."
+    },
+    "/users/{userId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Students and scores managed by the teacher."
+    }
+  }
+}
