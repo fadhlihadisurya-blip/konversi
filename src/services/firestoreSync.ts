@@ -10,6 +10,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -80,10 +81,28 @@ const LEGACY_STORAGE_KEYS = [
   'skala_akademik_config_v1',
 ];
 
-function consumeLegacyLocalSeed(subjectRole: UserSubjectRole): {
-  classes: ClassRoom[];
-  students: Student[];
-  config: AssessmentConfig;
+function hasLegacyLocalStorageData(): boolean {
+  try {
+    return LEGACY_STORAGE_KEYS.some((key) => localStorage.getItem(key) !== null);
+  } catch {
+    return false;
+  }
+}
+
+function clearLegacyLocalStorageKeys(): void {
+  try {
+    for (const key of LEGACY_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore localStorage cleanup failures
+  }
+}
+
+function parseLegacyLocalStorageData(): {
+  classes: ClassRoom[] | null;
+  students: Student[] | null;
+  config: AssessmentConfig | null;
 } {
   let classes: ClassRoom[] | null = null;
   let students: Student[] | null = null;
@@ -199,13 +218,19 @@ function consumeLegacyLocalSeed(subjectRole: UserSubjectRole): {
             : 0,
       };
     }
-
-    for (const key of LEGACY_STORAGE_KEYS) {
-      localStorage.removeItem(key);
-    }
   } catch {
-    // Ignore localStorage read/cleanup failures
+    // Ignore localStorage parse failures
   }
+
+  return { classes, students, config };
+}
+
+function consumeLegacyLocalSeed(subjectRole: UserSubjectRole): {
+  classes: ClassRoom[];
+  students: Student[];
+  config: AssessmentConfig;
+} {
+  const { classes, students, config } = parseLegacyLocalStorageData();
 
   const defaultTeacherSubject =
     subjectRole !== 'Superadmin' ? subjectRole : 'Matematika';
@@ -600,6 +625,10 @@ export async function ensureUserWorkspaceInitialized(
   }
 
   if (userData && settingsExists) {
+    await migrateRemainingLegacyLocalStorageIfPresent(
+      uid,
+      resolvedProfile.subjectRole
+    );
     return { profile: resolvedProfile, disabled: false };
   }
 
@@ -689,7 +718,209 @@ export async function ensureUserWorkspaceInitialized(
     }
   }
 
+  clearLegacyLocalStorageKeys();
+
   return { profile: resolvedProfile, disabled: false };
+}
+
+async function migrateRemainingLegacyLocalStorageIfPresent(
+  uid: string,
+  subjectRole: UserSubjectRole
+): Promise<void> {
+  if (!hasLegacyLocalStorageData()) {
+    return;
+  }
+
+  const legacy = parseLegacyLocalStorageData();
+  const legacyClasses = legacy.classes ?? [];
+  const legacyStudents = legacy.students ?? [];
+
+  if (legacyClasses.length === 0 && legacyStudents.length === 0) {
+    clearLegacyLocalStorageKeys();
+    return;
+  }
+
+  const existingClassIds = new Set<string>();
+  const existingClassKeyToId = new Map<string, string>();
+  const workingStudents: Student[] = [];
+  const existingStudentIds = new Set<string>();
+
+  try {
+    const classSnap = await getDocs(
+      query(collection(db, 'users', uid, 'classes'), where('ownerId', '==', uid))
+    );
+    for (const d of classSnap.docs) {
+      const data = d.data();
+      const id = String(data.id ?? d.id);
+      const name = String(data.name ?? '').trim().toLowerCase();
+      const grade = clampGrade(Number(data.grade ?? 10));
+      existingClassIds.add(id);
+      if (name) {
+        existingClassKeyToId.set(`${name}::${grade}`, id);
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/classes`);
+  }
+
+  try {
+    const studentSnap = await getDocs(
+      query(collection(db, 'users', uid, 'students'), where('ownerId', '==', uid))
+    );
+    for (const d of studentSnap.docs) {
+      const data = d.data();
+      const id = String(data.id ?? d.id);
+      existingStudentIds.add(id);
+      workingStudents.push({
+        id,
+        nis: String(data.nis ?? ''),
+        name: String(data.name ?? ''),
+        classId: String(data.classId ?? ''),
+        scores: sanitizeScores(
+          (data.scores ?? {}) as Record<string, number | null>
+        ),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `users/${uid}/students`);
+  }
+
+  const fallbackSubject =
+    subjectRole !== 'Superadmin' ? subjectRole : 'Matematika';
+  const classIdMap = new Map<string, string>();
+  const classesToCreate: Array<{
+    id: string;
+    ownerId: string;
+    name: string;
+    grade: GradeLevel;
+    subject: string;
+    kkm: number;
+  }> = [];
+
+  for (const cls of legacyClasses) {
+    const cleanName = clampString(cls.name, 'Kelas 10', 80);
+    const cleanGrade = clampGrade(cls.grade);
+    const key = `${cleanName.toLowerCase()}::${cleanGrade}`;
+    const candidateId = sanitizeDocId(cls.id, 'cls');
+
+    if (existingClassIds.has(candidateId)) {
+      classIdMap.set(cls.id, candidateId);
+      continue;
+    }
+    const existingByName = existingClassKeyToId.get(key);
+    if (existingByName) {
+      classIdMap.set(cls.id, existingByName);
+      continue;
+    }
+
+    let finalId = candidateId;
+    while (existingClassIds.has(finalId)) {
+      finalId = sanitizeDocId(
+        `${candidateId}-${Math.random().toString(36).slice(2, 6)}`,
+        'cls'
+      );
+    }
+    existingClassIds.add(finalId);
+    existingClassKeyToId.set(key, finalId);
+    classIdMap.set(cls.id, finalId);
+
+    classesToCreate.push({
+      id: finalId,
+      ownerId: uid,
+      name: cleanName,
+      grade: cleanGrade,
+      subject: clampString(cls.subject || fallbackSubject, fallbackSubject, 100),
+      kkm: clampKkm(cls.kkm),
+    });
+  }
+
+  const studentsToCreate: Array<{
+    id: string;
+    ownerId: string;
+    nis: string;
+    name: string;
+    classId: string;
+    scores: Record<string, number | null>;
+  }> = [];
+
+  for (const std of legacyStudents) {
+    const mappedClassId =
+      classIdMap.get(std.classId) ?? sanitizeDocId(std.classId, 'cls');
+    if (!existingClassIds.has(mappedClassId)) continue;
+
+    const cleanNis = clampString(std.nis, '0000', 40);
+    const cleanName = clampString(std.name, 'Murid', 120);
+    const dup = findDuplicateStudent(
+      workingStudents,
+      cleanNis,
+      cleanName,
+      mappedClassId
+    );
+    if (dup.isDuplicate) continue;
+
+    let finalId = sanitizeDocId(std.id, 'std');
+    while (existingStudentIds.has(finalId)) {
+      finalId = sanitizeDocId(
+        `${finalId}-${Math.random().toString(36).slice(2, 6)}`,
+        'std'
+      );
+    }
+    existingStudentIds.add(finalId);
+
+    const cleanScores = sanitizeScores(std.scores);
+    workingStudents.push({
+      id: finalId,
+      nis: cleanNis,
+      name: cleanName,
+      classId: mappedClassId,
+      scores: cleanScores,
+    });
+    studentsToCreate.push({
+      id: finalId,
+      ownerId: uid,
+      nis: cleanNis,
+      name: cleanName,
+      classId: mappedClassId,
+      scores: cleanScores,
+    });
+  }
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < classesToCreate.length; i += CHUNK_SIZE) {
+    const chunk = classesToCreate.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const cls of chunk) {
+        batch.set(doc(db, 'users', uid, 'classes', cls.id), {
+          ...cls,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/classes`);
+    }
+  }
+
+  for (let i = 0; i < studentsToCreate.length; i += CHUNK_SIZE) {
+    const chunk = studentsToCreate.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const std of chunk) {
+        batch.set(doc(db, 'users', uid, 'students', std.id), {
+          ...std,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/students`);
+    }
+  }
+
+  clearLegacyLocalStorageKeys();
 }
 
 export function subscribeAllUsers(

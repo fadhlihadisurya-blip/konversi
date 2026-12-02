@@ -194,17 +194,17 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="bulk-paste-modal-title"
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-lg border border-slate-200 bg-white shadow-lg">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-200/90 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-slate-200/80 px-6 py-4">
           <div>
             <h2
               id="bulk-paste-modal-title"
-              className="text-lg font-semibold text-slate-900"
+              className="text-lg font-semibold tracking-tight text-slate-900"
             >
               Tambah Murid ke {targetClass.name}
             </h2>
@@ -217,7 +217,7 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+            className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
             aria-label="Tutup dialog"
           >
             <X className="h-4 w-4" />
@@ -230,7 +230,7 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
               htmlFor="excel-paste-area"
               className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-700"
             >
-              <ClipboardPaste className="h-3.5 w-3.5 text-blue-700" />
+              <ClipboardPaste className="h-3.5 w-3.5 text-brand-700" />
               Tempel Data Kolom dari Excel (No · NIS · Nama)
             </label>
             <textarea
@@ -239,13 +239,13 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
               value={rawText}
               onChange={(e) => setRawText(e.target.value)}
               placeholder={`No\tNIS\tNama\n1\t20261009\tAhmad Fauzi\n2\t20261010\tBunga Citra Lestari`}
-              className="w-full rounded-md border border-slate-300 bg-slate-50/70 p-3 font-mono text-xs text-slate-900 outline-none transition-colors focus:border-blue-600 focus:bg-white"
+              className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 font-mono text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
             />
           </div>
 
           {parsedRows.length > 0 && (
-            <div className="overflow-hidden rounded-md border border-slate-200">
-              <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+            <div className="overflow-hidden rounded-xl border border-slate-200/90">
+              <div className="flex items-center justify-between border-b border-slate-200/80 bg-[#F7F9FB] px-4 py-2.5 text-xs">
                 <span className="font-semibold text-slate-700">
                   Pratinjau Data ({parsedRows.length} baris)
                 </span>
@@ -273,7 +273,7 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {parsedRows.map((row) => (
-                      <tr key={row.lineNumber} className="hover:bg-slate-50/60">
+                      <tr key={row.lineNumber} className="hover:bg-[#F7FAFD]">
                         <td className="px-3 py-2 text-center font-mono tabular-nums text-slate-500">
                           {row.no}
                         </td>
@@ -304,18 +304,18 @@ export const BulkPasteStudentsModal: React.FC<BulkPasteStudentsModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
+          <div className="flex items-center justify-end gap-3 border-t border-slate-200/80 pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={validRows.length === 0}
-              className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0"
+              className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0"
             >
               Tambahkan {validRows.length} Murid ke {targetClass.name}
             </button>

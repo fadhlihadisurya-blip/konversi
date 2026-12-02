@@ -235,12 +235,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-3 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-end">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
             Setting Akun
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
+          <p className="mt-1.5 text-sm text-slate-500">
             Perbarui nama profil, mata pelajaran yang diampu, serta password
             akun Anda.
           </p>
@@ -252,10 +252,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         {/* 1. Ubah Nama */}
-        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-6">
+        <section className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white p-6">
           <div>
             <div className="flex items-center gap-2">
-              <UserCog className="h-4 w-4 text-blue-700" />
+              <UserCog className="h-4 w-4 text-brand-700" />
               <h2 className="text-base font-semibold text-slate-900">
                 Ubah Nama
               </h2>
@@ -287,19 +287,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setNameSuccess(null);
                   }}
                   placeholder="Contoh: Budi Santoso, S.Pd."
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
               </div>
 
               {nameError && (
-                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <div className="flex items-start gap-2 rounded-lg border border-red-200/80 bg-red-50 px-3 py-2 text-xs text-red-700">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{nameError}</span>
                 </div>
               )}
 
               {nameSuccess && (
-                <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{nameSuccess}</span>
                 </div>
@@ -311,17 +311,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="submit"
             form="settings-name-form"
             disabled={nameSaving}
-            className="mt-5 w-full rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="mt-5 w-full rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             {nameSaving ? 'Menyimpan...' : 'Simpan Nama'}
           </button>
         </section>
 
         {/* 2. Ubah Mata Pelajaran */}
-        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-6">
+        <section className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white p-6">
           <div>
             <div className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-blue-700" />
+              <BookOpen className="h-4 w-4 text-brand-700" />
               <h2 className="text-base font-semibold text-slate-900">
                 Ubah Mata Pelajaran
               </h2>
@@ -351,7 +351,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     setSubjectError(null);
                     setSubjectSuccess(null);
                   }}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 >
                   {TEACHER_SUBJECT_ROLES.map((subj) => (
                     <option key={subj} value={subj}>
@@ -383,20 +383,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       setSubjectSuccess(null);
                     }}
                     placeholder="Contoh: Matematika Peminatan"
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   />
                 </div>
               )}
 
               {subjectError && (
-                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <div className="flex items-start gap-2 rounded-lg border border-red-200/80 bg-red-50 px-3 py-2 text-xs text-red-700">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{subjectError}</span>
                 </div>
               )}
 
               {subjectSuccess && (
-                <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{subjectSuccess}</span>
                 </div>
@@ -408,17 +408,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="submit"
             form="settings-subject-form"
             disabled={subjectSaving}
-            className="mt-5 w-full rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="mt-5 w-full rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             {subjectSaving ? 'Menyimpan...' : 'Simpan Mata Pelajaran'}
           </button>
         </section>
 
         {/* 3. Ubah Password */}
-        <section className="flex flex-col justify-between rounded-lg border border-slate-200 bg-white p-6">
+        <section className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-white p-6">
           <div>
             <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-blue-700" />
+              <KeyRound className="h-4 w-4 text-brand-700" />
               <h2 className="text-base font-semibold text-slate-900">
                 Ubah Password
               </h2>
@@ -452,7 +452,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                     placeholder="Masukkan password saat ini"
                     autoComplete="current-password"
-                    className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   />
                   <button
                     type="button"
@@ -492,7 +492,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                     placeholder="Minimal 6 karakter"
                     autoComplete="new-password"
-                    className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   />
                   <button
                     type="button"
@@ -532,7 +532,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }}
                     placeholder="Ulangi password baru"
                     autoComplete="new-password"
-                    className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   />
                   <button
                     type="button"
@@ -554,14 +554,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {passwordError && (
-                <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <div className="flex items-start gap-2 rounded-lg border border-red-200/80 bg-red-50 px-3 py-2 text-xs text-red-700">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{passwordError}</span>
                 </div>
               )}
 
               {passwordSuccess && (
-                <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                <div className="flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                   <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{passwordSuccess}</span>
                 </div>
@@ -573,7 +573,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             type="submit"
             form="settings-password-form"
             disabled={passwordSaving}
-            className="mt-5 w-full rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+            className="mt-5 w-full rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
           >
             {passwordSaving ? 'Memperbarui...' : 'Ubah Password'}
           </button>

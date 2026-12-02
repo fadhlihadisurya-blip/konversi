@@ -169,27 +169,27 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
+      <div className="flex flex-col justify-between gap-4 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-end">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
             Manajemen Akun
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1.5 text-sm text-slate-500">
             Buat akun guru dan tentukan rolenya sebagai Guru Fisika, Kimia,
             Biologi, atau Matematika.
           </p>
         </div>
-        <div className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">
-          <ShieldCheck className="h-4 w-4 text-blue-700" />
-          Superadmin
+        <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">
+          <ShieldCheck className="h-4 w-4 text-brand-700" />
+          <span>Superadmin</span>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Form Tambah Akun Guru */}
-        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-4">
+        <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-4">
           <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
-            <UserPlus className="h-4 w-4 text-blue-700" />
+            <UserPlus className="h-4 w-4 text-brand-700" />
             Buat Akun Guru
           </h2>
           <p className="mt-1 text-xs text-slate-500">
@@ -197,16 +197,16 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             didaftarkan dengan email).
           </p>
 
-          <div className="mt-4 grid grid-cols-2 rounded-md border border-slate-200 bg-slate-50 p-1 text-xs font-medium">
+          <div className="mt-4 grid grid-cols-2 rounded-lg border border-slate-200/80 bg-[#F1F4F8] p-1 text-xs font-medium">
             <button
               type="button"
               onClick={() => {
                 setMode('username');
                 setErrorMsg(null);
               }}
-              className={`rounded py-1.5 transition-colors ${
+              className={`rounded-md py-1.5 transition-colors ${
                 mode === 'username'
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-white text-brand-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -218,9 +218,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 setMode('email');
                 setErrorMsg(null);
               }}
-              className={`rounded py-1.5 transition-colors ${
+              className={`rounded-md py-1.5 transition-colors ${
                 mode === 'email'
-                  ? 'bg-white text-slate-900 shadow-xs'
+                  ? 'bg-white text-brand-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -240,7 +240,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="contoh: budi.fisika"
                   autoComplete="off"
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 font-mono text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
                 <p className="mt-1 text-[11px] text-slate-500">
                   Huruf kecil, angka, titik (.), garis bawah (_), atau strip (-).
@@ -257,7 +257,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="contoh: guru@sekolah.sch.id"
                   autoComplete="off"
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
               </div>
             )}
@@ -271,7 +271,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 placeholder="Contoh: Budi Santoso, S.Pd."
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               />
             </div>
 
@@ -288,7 +288,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 onChange={(e) =>
                   setSubjectRole(e.target.value as TeacherSubjectRole)
                 }
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               >
                 {TEACHER_SUBJECT_ROLES.map((subj) => (
                   <option key={subj} value={subj}>
@@ -309,7 +309,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimal 6 karakter"
                   autoComplete="new-password"
-                  className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
                 <button
                   type="button"
@@ -329,14 +329,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             </div>
 
             {errorMsg && (
-              <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <div className="flex items-start gap-2 rounded-lg border border-red-200/80 bg-red-50 px-3 py-2 text-xs text-red-700">
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{errorMsg}</span>
               </div>
             )}
 
             {successMsg && (
-              <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+              <div className="flex items-start gap-2 rounded-lg border border-emerald-200/80 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{successMsg}</span>
               </div>
@@ -345,7 +345,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              className="w-full rounded-lg bg-brand-700 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {isSubmitting ? 'Membuat Akun...' : 'Buat Akun Guru'}
             </button>
@@ -353,8 +353,8 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </section>
 
         {/* Daftar Akun Terdaftar */}
-        <section className="rounded-lg border border-slate-200 bg-white lg:col-span-8">
-          <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+        <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white lg:col-span-8">
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-6 py-4">
             <h2 className="text-base font-semibold text-slate-900">
               Daftar Akun ({users.length})
             </h2>
@@ -363,7 +363,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-xs font-semibold text-slate-600">
                   <th className="px-4 py-3">Username / Email</th>
                   <th className="px-4 py-3">Nama</th>
                   <th className="px-4 py-3">Role</th>
@@ -380,10 +380,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   const isSelf = u.uid === currentUid;
 
                   return (
-                    <tr key={u.uid} className="hover:bg-slate-50/70">
+                    <tr key={u.uid} className="transition-colors hover:bg-[#F7FAFD]">
                       <td className="px-4 py-3 font-mono text-xs text-slate-800">
                         <div>{loginDisplay}</div>
-                        <div className="mt-0.5 font-sans text-[11px] text-slate-500">
+                        <div className="mt-0.5 font-sans text-[11px] text-slate-400">
                           {isSynthetic ? 'Username / Password' : 'Email / Password'}
                         </div>
                       </td>
@@ -392,7 +392,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                       </td>
                       <td className="px-4 py-3 text-xs">
                         {u.role === 'superadmin' ? (
-                          <span className="font-semibold text-blue-700">
+                          <span className="font-semibold text-brand-700">
                             Superadmin
                           </span>
                         ) : (
@@ -405,7 +405,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                                 e.target.value as TeacherSubjectRole
                               )
                             }
-                            className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 outline-none focus:border-blue-600"
+                            className="rounded-md border border-slate-200 bg-[#F8FAFC] px-2 py-1 text-xs font-medium text-slate-800 outline-none transition-colors focus:border-brand-700 focus:bg-white"
                           >
                             {!(TEACHER_SUBJECT_ROLES as string[]).includes(
                               u.subjectRole
@@ -446,7 +446,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                                   ? 'Nonaktifkan akses akun'
                                   : 'Aktifkan kembali akses akun'
                               }
-                              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
                             >
                               <Power className="h-3.5 w-3.5" />
                               {u.active ? 'Nonaktifkan' : 'Aktifkan'}
@@ -455,7 +455,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                               type="button"
                               onClick={() => handleDeleteUser(u)}
                               title="Hapus akses aplikasi akun ini"
-                              className="inline-flex items-center rounded border border-red-200 bg-white p-1.5 text-red-600 transition-colors hover:bg-red-50"
+                              className="inline-flex items-center rounded-md border border-red-200/80 bg-white p-1.5 text-red-600 transition-colors hover:bg-red-50"
                               aria-label={`Hapus akun ${loginDisplay}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />

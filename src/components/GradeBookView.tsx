@@ -35,9 +35,9 @@ interface GradeBookViewProps {
   computedRows: ComputedStudentRow[];
   config: AssessmentConfig;
   selectedGrade: GradeLevel;
-  selectedClassId: string; // 'ALL_IN_GRADE' or specific classId
+  selectedClassIds: string[] | null; // null = semua kelas di tingkat aktif
   onSelectGrade: (grade: GradeLevel) => void;
-  onSelectClass: (classId: string) => void;
+  onChangeSelectedClassIds: (nextIds: string[] | null) => void;
   onUpdateConfig: (updater: (prev: AssessmentConfig) => AssessmentConfig) => void;
   onUpdateScore: (studentId: string, colKey: string, value: number | null) => void;
   onBulkUpdateScores: (
@@ -54,9 +54,9 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   computedRows,
   config,
   selectedGrade,
-  selectedClassId,
+  selectedClassIds,
   onSelectGrade,
-  onSelectClass,
+  onChangeSelectedClassIds,
   onUpdateConfig,
   onUpdateScore,
   onBulkUpdateScores,
@@ -98,10 +98,45 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     return students.filter((s) => ids.has(s.classId));
   }, [gradeClasses, students]);
 
-  const activeClass = useMemo(
-    () => gradeClasses.find((c) => c.id === selectedClassId),
-    [gradeClasses, selectedClassId]
-  );
+  const activeClassIds = useMemo(() => {
+    if (selectedClassIds === null) {
+      return gradeClasses.map((c) => c.id);
+    }
+    const valid = new Set(gradeClasses.map((c) => c.id));
+    return selectedClassIds.filter((id) => valid.has(id));
+  }, [gradeClasses, selectedClassIds]);
+
+  const isAllClassesSelected =
+    gradeClasses.length > 0 &&
+    (selectedClassIds === null ||
+      activeClassIds.length === gradeClasses.length);
+
+  const selectedClasses = useMemo(() => {
+    const activeSet = new Set(activeClassIds);
+    return gradeClasses.filter((c) => activeSet.has(c.id));
+  }, [gradeClasses, activeClassIds]);
+
+  const handleToggleAllClasses = () => {
+    if (isAllClassesSelected) {
+      onChangeSelectedClassIds([]);
+    } else {
+      onChangeSelectedClassIds(null);
+    }
+  };
+
+  const handleToggleSingleClass = (classId: string) => {
+    const nextSet = new Set(activeClassIds);
+    if (nextSet.has(classId)) {
+      nextSet.delete(classId);
+    } else {
+      nextSet.add(classId);
+    }
+    if (nextSet.size === gradeClasses.length && gradeClasses.length > 0) {
+      onChangeSelectedClassIds(null);
+    } else {
+      onChangeSelectedClassIds(Array.from(nextSet));
+    }
+  };
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -180,9 +215,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   }, [filteredRows, cols]);
 
   const handleQuickExport = () => {
-    const label = activeClass
-      ? activeClass.name
-      : `Kelas_${selectedGrade}_Semua`;
+    const label = isAllClassesSelected
+      ? `Kelas_${selectedGrade}_Semua`
+      : selectedClasses.length === 1
+      ? selectedClasses[0].name
+      : selectedClasses.length > 1
+      ? `Kelas_${selectedGrade}_${selectedClasses.map((c) => c.name).join('_')}`
+      : `Kelas_${selectedGrade}`;
     exportGradesToExcel(filteredRows, config, classes, students, label, true);
   };
 
@@ -246,304 +285,361 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   const leadingColCount = 1 + (showNisColumn ? 1 : 0) + (showClassColumn ? 1 : 0) + 1;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Page Title & Contextual Metadata */}
-      <div className="border-b border-slate-200 pb-5">
+      <div className="border-b border-slate-200/80 pb-5">
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Buku Nilai &amp; Konversi Akademik
+          BUKU NILAI
         </h1>
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>
-            Konversi Tingkat: <strong className="text-slate-700">Kelas {selectedGrade}</strong>
+            Konversi Tingkat:{' '}
+            <strong className="font-semibold text-slate-700">
+              Kelas {selectedGrade}
+            </strong>
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            {activeClass
-              ? `${activeClass.name} (${activeClass.subject})`
-              : `Semua Kelas ${selectedGrade} (${gradeClasses.length} rombel)`}
+            {isAllClassesSelected
+              ? `Semua Kelas ${selectedGrade} (${gradeClasses.length} rombel)`
+              : selectedClasses.length === 1
+              ? `${selectedClasses[0].name} (${selectedClasses[0].subject})`
+              : selectedClasses.length > 1
+              ? `${selectedClasses.map((c) => c.name).join(', ')} (${selectedClasses.length} rombel)`
+              : 'Belum ada rombel dipilih'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">
             {filteredRows.length} Murid ditampilkan ({gradeStudents.length} total di Grade {selectedGrade})
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono text-slate-600">Formula: {config.formula}</span>
+          <span className="font-mono text-slate-600">
+            Formula: {config.formula}
+          </span>
           {config.roundingMode && config.roundingMode !== 'none' && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="font-mono text-blue-700">
+              <span className="font-mono text-brand-700">
                 Pembulatan: {config.roundingMode} ({config.roundingDecimals ?? 0} desimal)
               </span>
             </>
           )}
         </div>
+
+        <div className="mx-auto mt-5 max-w-3xl border-t border-slate-200/70 pt-4 text-center">
+          <p
+            dir="rtl"
+            lang="ar"
+            className="font-arabic text-[27px] font-medium leading-loose text-slate-800"
+          >
+            وَأَقِيمُوا۟ ٱلْوَزْنَ بِٱلْقِسْطِ وَلَا تُخْسِرُوا۟ ٱلْمِيزَانَ
+          </p>
+          <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+            Tafsir, Qatada : Jangan melampaui batas, berlakulah adil lah wahai
+            anak Adam, sebagaimana kamu ingin diperlakukan dengan adil.
+            Sesungguhnya keadilan memperbaiki manusia.
+          </p>
+        </div>
       </div>
 
-      {/* Grade Segmented Tabs + Class Filter + Column Visibility Toggles */}
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Grade Switcher (Kelas 10, Kelas 11, Kelas 12) */}
-          <div
-            className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1"
-            role="tablist"
-            aria-label="Pilih Tingkat Kelas"
-          >
-            {GRADE_LEVELS.map((g) => {
-              const countInGrade = classes
-                .filter((c) => c.grade === g)
-                .reduce(
-                  (sum, c) =>
-                    sum + students.filter((s) => s.classId === c.id).length,
-                  0
+      {/* Unified Filter & Action Toolbar */}
+      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Grade Switcher (Kelas 10, Kelas 11, Kelas 12) */}
+            <div
+              className="flex items-center gap-1 rounded-lg border border-slate-200/80 bg-[#F1F4F8] p-1"
+              role="tablist"
+              aria-label="Pilih Tingkat Kelas"
+            >
+              {GRADE_LEVELS.map((g) => {
+                const countInGrade = classes
+                  .filter((c) => c.grade === g)
+                  .reduce(
+                    (sum, c) =>
+                      sum + students.filter((s) => s.classId === c.id).length,
+                    0
+                  );
+                const isActive = selectedGrade === g;
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => onSelectGrade(g)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-white text-brand-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Kelas {g} ({countInGrade})
+                  </button>
                 );
-              const isActive = selectedGrade === g;
+              })}
+            </div>
+
+            {/* Search Input */}
+            <div className="relative min-w-[210px] flex-1 sm:flex-initial">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama atau NIS..."
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-1.5 pl-8.5 pr-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
+              />
+            </div>
+          </div>
+
+          {/* Grouped Compact Icon Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowNisColumn((v) => !v)}
+              title={showNisColumn ? 'Sembunyikan Kolom NIS' : 'Tampilkan Kolom NIS'}
+              aria-label={showNisColumn ? 'Sembunyikan Kolom NIS' : 'Tampilkan Kolom NIS'}
+              aria-pressed={showNisColumn}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                showNisColumn
+                  ? 'border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100'
+                  : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+              }`}
+            >
+              <IdCard className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowClassColumn((v) => !v)}
+              title={showClassColumn ? 'Sembunyikan Kolom Kelas' : 'Tampilkan Kolom Kelas'}
+              aria-label={showClassColumn ? 'Sembunyikan Kolom Kelas' : 'Tampilkan Kolom Kelas'}
+              aria-pressed={showClassColumn}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                showClassColumn
+                  ? 'border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100'
+                  : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+              }`}
+            >
+              <School className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowConvertedSub((v) => !v)}
+              title={
+                showConvertedSub
+                  ? 'Sembunyikan Konversi Sel'
+                  : 'Tampilkan Konversi Sel'
+              }
+              aria-label={
+                showConvertedSub
+                  ? 'Sembunyikan Konversi Sel'
+                  : 'Tampilkan Konversi Sel'
+              }
+              aria-pressed={showConvertedSub}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                showConvertedSub
+                  ? 'border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100'
+                  : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+              }`}
+            >
+              <ArrowRightLeft className="h-4 w-4" />
+            </button>
+
+            <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig((prev) => ({ ...prev, hasPTS: !prev.hasPTS }))
+              }
+              title={
+                config.hasPTS
+                  ? 'PTS: Aktif (klik untuk nonaktifkan)'
+                  : 'PTS: Nonaktif (klik untuk aktifkan)'
+              }
+              aria-label={config.hasPTS ? 'Nonaktifkan PTS' : 'Aktifkan PTS'}
+              aria-pressed={config.hasPTS}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                config.hasPTS
+                  ? 'border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100'
+                  : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2.5"
+                  y="4.5"
+                  width="19"
+                  height="15"
+                  rx="2.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                />
+                <text
+                  x="12"
+                  y="14.2"
+                  textAnchor="middle"
+                  fill="currentColor"
+                  fontSize="7"
+                  fontWeight="700"
+                  fontFamily="system-ui, sans-serif"
+                >
+                  PTS
+                </text>
+              </svg>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig((prev) => ({ ...prev, hasPAS: !prev.hasPAS }))
+              }
+              title={
+                config.hasPAS
+                  ? 'PAS: Aktif (klik untuk nonaktifkan)'
+                  : 'PAS: Nonaktif (klik untuk aktifkan)'
+              }
+              aria-label={config.hasPAS ? 'Nonaktifkan PAS' : 'Aktifkan PAS'}
+              aria-pressed={config.hasPAS}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                config.hasPAS
+                  ? 'border-brand-200 bg-brand-50 text-brand-700 hover:bg-brand-100'
+                  : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                className="h-5 w-5"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2.5"
+                  y="4.5"
+                  width="19"
+                  height="15"
+                  rx="2.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                />
+                <text
+                  x="12"
+                  y="14.2"
+                  textAnchor="middle"
+                  fill="currentColor"
+                  fontSize="7"
+                  fontWeight="700"
+                  fontFamily="system-ui, sans-serif"
+                >
+                  PAS
+                </text>
+              </svg>
+            </button>
+
+            <span className="mx-1 h-4 w-px bg-slate-200" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  uhCountByGrade: {
+                    ...prev.uhCountByGrade,
+                    [selectedGrade]: Math.min(
+                      12,
+                      (prev.uhCountByGrade?.[selectedGrade] ?? 3) + 1
+                    ),
+                  },
+                }))
+              }
+              disabled={(config.uhCountByGrade?.[selectedGrade] ?? 3) >= 12}
+              title={`Tambah kolom nilai UH (Kelas ${selectedGrade})`}
+              aria-label="Tambah kolom nilai UH"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40 shrink-0"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleQuickExport}
+              disabled={filteredRows.length === 0}
+              title="Ekspor Excel"
+              aria-label="Ekspor Excel"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-45 shrink-0"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Rombel Checklist */}
+        {gradeClasses.length > 0 && (
+          <div
+            className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5"
+            role="group"
+            aria-label="Filter Rombel"
+          >
+            <span className="mr-1 text-xs font-medium text-slate-500">
+              Rombel:
+            </span>
+            <label
+              className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors select-none ${
+                isAllClassesSelected
+                  ? 'border-brand-200 bg-brand-50 text-brand-800'
+                  : 'border-slate-200 bg-[#F8FAFC] text-slate-600 hover:border-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={isAllClassesSelected}
+                onChange={handleToggleAllClasses}
+                className="h-3.5 w-3.5 rounded border-slate-300 accent-[#244673]"
+              />
+              <span>
+                Semua Kelas {selectedGrade} ({gradeStudents.length})
+              </span>
+            </label>
+
+            {gradeClasses.map((cls) => {
+              const count = students.filter((s) => s.classId === cls.id).length;
+              const checked = activeClassIds.includes(cls.id);
               return (
-                <button
-                  key={g}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => onSelectGrade(g)}
-                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    isActive
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                <label
+                  key={cls.id}
+                  className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors select-none ${
+                    checked
+                      ? 'border-brand-200 bg-brand-50/70 text-brand-800'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
                   }`}
                 >
-                  Kelas {g} ({countInGrade})
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => handleToggleSingleClass(cls.id)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 accent-[#244673]"
+                  />
+                  <span>
+                    {cls.name} ({count})
+                  </span>
+                </label>
               );
             })}
           </div>
-
-          {/* Class Filter within active Grade */}
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="gradebook-class-filter"
-              className="text-xs font-medium text-slate-600 whitespace-nowrap"
-            >
-              Rombel:
-            </label>
-            <select
-              id="gradebook-class-filter"
-              value={selectedClassId}
-              onChange={(e) => onSelectClass(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 outline-none transition-colors focus:border-blue-600"
-            >
-              <option value="ALL_IN_GRADE">
-                Semua Kelas {selectedGrade} ({gradeStudents.length})
-              </option>
-              {gradeClasses.map((cls) => {
-                const count = students.filter((s) => s.classId === cls.id).length;
-                return (
-                  <option key={cls.id} value={cls.id}>
-                    {cls.name} ({count})
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          {/* Search Input */}
-          <div className="relative min-w-[200px] flex-1 sm:flex-initial">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama atau NIS..."
-              className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors focus:border-blue-600"
-            />
-          </div>
-        </div>
-
-        {/* Column Visibility, Exam Toggles, UH & Export Icon Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowNisColumn((v) => !v)}
-            title={showNisColumn ? 'Sembunyikan Kolom NIS' : 'Tampilkan Kolom NIS'}
-            aria-label={showNisColumn ? 'Sembunyikan Kolom NIS' : 'Tampilkan Kolom NIS'}
-            aria-pressed={showNisColumn}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors shrink-0 ${
-              showNisColumn
-                ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                : 'border-slate-300 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
-            }`}
-          >
-            <IdCard className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowClassColumn((v) => !v)}
-            title={showClassColumn ? 'Sembunyikan Kolom Kelas' : 'Tampilkan Kolom Kelas'}
-            aria-label={showClassColumn ? 'Sembunyikan Kolom Kelas' : 'Tampilkan Kolom Kelas'}
-            aria-pressed={showClassColumn}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors shrink-0 ${
-              showClassColumn
-                ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                : 'border-slate-300 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
-            }`}
-          >
-            <School className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowConvertedSub((v) => !v)}
-            title={
-              showConvertedSub
-                ? 'Sembunyikan Konversi Sel'
-                : 'Tampilkan Konversi Sel'
-            }
-            aria-label={
-              showConvertedSub
-                ? 'Sembunyikan Konversi Sel'
-                : 'Tampilkan Konversi Sel'
-            }
-            aria-pressed={showConvertedSub}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors shrink-0 ${
-              showConvertedSub
-                ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                : 'border-slate-300 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
-            }`}
-          >
-            <ArrowRightLeft className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateConfig((prev) => ({ ...prev, hasPTS: !prev.hasPTS }))
-            }
-            title={
-              config.hasPTS
-                ? 'PTS: Aktif (klik untuk nonaktifkan)'
-                : 'PTS: Nonaktif (klik untuk aktifkan)'
-            }
-            aria-label={config.hasPTS ? 'Nonaktifkan PTS' : 'Aktifkan PTS'}
-            aria-pressed={config.hasPTS}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors shrink-0 ${
-              config.hasPTS
-                ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                : 'border-slate-300 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
-            }`}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="h-5 w-5"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect
-                x="2.5"
-                y="4.5"
-                width="19"
-                height="15"
-                rx="2.5"
-                stroke="currentColor"
-                strokeWidth="1.75"
-              />
-              <text
-                x="12"
-                y="14.2"
-                textAnchor="middle"
-                fill="currentColor"
-                fontSize="7"
-                fontWeight="700"
-                fontFamily="system-ui, sans-serif"
-              >
-                PTS
-              </text>
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateConfig((prev) => ({ ...prev, hasPAS: !prev.hasPAS }))
-            }
-            title={
-              config.hasPAS
-                ? 'PAS: Aktif (klik untuk nonaktifkan)'
-                : 'PAS: Nonaktif (klik untuk aktifkan)'
-            }
-            aria-label={config.hasPAS ? 'Nonaktifkan PAS' : 'Aktifkan PAS'}
-            aria-pressed={config.hasPAS}
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors shrink-0 ${
-              config.hasPAS
-                ? 'border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                : 'border-slate-300 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
-            }`}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="h-5 w-5"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect
-                x="2.5"
-                y="4.5"
-                width="19"
-                height="15"
-                rx="2.5"
-                stroke="currentColor"
-                strokeWidth="1.75"
-              />
-              <text
-                x="12"
-                y="14.2"
-                textAnchor="middle"
-                fill="currentColor"
-                fontSize="7"
-                fontWeight="700"
-                fontFamily="system-ui, sans-serif"
-              >
-                PAS
-              </text>
-            </svg>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onUpdateConfig((prev) => ({
-                ...prev,
-                uhCountByGrade: {
-                  ...prev.uhCountByGrade,
-                  [selectedGrade]: Math.min(
-                    12,
-                    (prev.uhCountByGrade?.[selectedGrade] ?? 3) + 1
-                  ),
-                },
-              }))
-            }
-            disabled={(config.uhCountByGrade?.[selectedGrade] ?? 3) >= 12}
-            title={`Tambah kolom nilai UH (Kelas ${selectedGrade})`}
-            aria-label="Tambah kolom nilai UH"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40 shrink-0"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={handleQuickExport}
-            disabled={filteredRows.length === 0}
-            title="Ekspor Excel"
-            aria-label="Ekspor Excel"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
-          >
-            <Download className="h-4 w-4" />
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Main Spreadsheet Data Grid */}
       <div
-        className={`overflow-hidden rounded-lg border border-slate-200 bg-white ${
+        className={`overflow-hidden rounded-xl border border-slate-200/90 bg-white ${
           gradeClasses.length > 0 && filteredRows.length > 0
             ? 'w-fit max-w-full'
             : 'w-full'
@@ -558,6 +654,22 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               Tambahkan kelas tingkat {selectedGrade} pada menu Manajemen Kelas untuk mulai mengelola nilai.
             </p>
           </div>
+        ) : selectedClasses.length === 0 ? (
+          <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
+            <p className="text-sm font-semibold text-slate-800">
+              Belum ada rombel dipilih
+            </p>
+            <p className="mt-1 max-w-md text-xs text-slate-500">
+              Centang minimal satu rombel pada checklist di atas untuk menampilkan daftar nilai murid.
+            </p>
+            <button
+              type="button"
+              onClick={() => onChangeSelectedClassIds(null)}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
+            >
+              Tampilkan Semua Kelas {selectedGrade}
+            </button>
+          </div>
         ) : filteredRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
             <p className="text-sm font-semibold text-slate-800">
@@ -571,7 +683,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             <button
               type="button"
               onClick={onAddStudentClick}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
             >
               <Plus className="h-3.5 w-3.5" />
               Tambah Murid
@@ -582,7 +694,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             <table className="w-auto border-collapse text-left text-sm">
               <thead>
                 {/* Row 1: Batas Atas (per Grade, directly above each assessment column) */}
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] text-slate-600">
+                <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
                   <th
                     colSpan={leadingColCount}
                     className="px-3 py-1.5 text-right font-medium text-slate-500"
@@ -606,7 +718,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           startEditBound(col.key, 'upperBound', bounds.upperBound)
                         }
                         title="Klik 2x untuk mengubah Batas Atas"
-                        className="cursor-pointer border-l border-slate-200/80 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-blue-800 transition-colors hover:bg-blue-50"
+                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-brand-700 transition-colors hover:bg-brand-50"
                       >
                         {isEditing ? (
                           <input
@@ -625,7 +737,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 setEditingBound(null);
                               }
                             }}
-                            className="no-spinner w-full rounded border border-blue-600 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
+                            className="no-spinner w-full rounded border border-brand-700 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
                           />
                         ) : (
                           <span className={bounds.enabled ? '' : 'text-slate-400 line-through'}>
@@ -637,14 +749,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   })}
                   <th
                     colSpan={4}
-                    className="border-l border-slate-200 bg-slate-50/90 px-3 py-1.5 text-left font-normal text-slate-400"
+                    className="border-l border-slate-200/80 bg-[#F7F9FB] px-3 py-1.5 text-left font-normal text-slate-400"
                   >
                     Rentang regresi berlaku untuk seluruh Kelas {selectedGrade}
                   </th>
                 </tr>
 
                 {/* Row 2: Batas Bawah (per Grade, directly above each assessment column) */}
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] text-slate-600">
+                <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
                   <th
                     colSpan={leadingColCount}
                     className="px-3 py-1.5 text-right font-medium text-slate-500"
@@ -668,7 +780,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           startEditBound(col.key, 'lowerBound', bounds.lowerBound)
                         }
                         title="Klik 2x untuk mengubah Batas Bawah"
-                        className="cursor-pointer border-l border-slate-200/80 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-slate-700 transition-colors hover:bg-blue-50"
+                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-slate-700 transition-colors hover:bg-brand-50"
                       >
                         {isEditing ? (
                           <input
@@ -687,7 +799,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 setEditingBound(null);
                               }
                             }}
-                            className="no-spinner w-full rounded border border-blue-600 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
+                            className="no-spinner w-full rounded border border-brand-700 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
                           />
                         ) : (
                           <span className={bounds.enabled ? '' : 'text-slate-400 line-through'}>
@@ -699,14 +811,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   })}
                   <th
                     colSpan={4}
-                    className="border-l border-slate-200 bg-slate-50/90 px-3 py-1.5 text-left font-normal text-slate-400"
+                    className="border-l border-slate-200/80 bg-[#F7F9FB] px-3 py-1.5 text-left font-normal text-slate-400"
                   >
                     Klik 2x judul UH untuk ubah nama kolom
                   </th>
                 </tr>
 
                 {/* Row 3: Primary Column Titles (Kelas sits between NIS and Nama Murid) */}
-                <tr className="border-b border-slate-200 bg-slate-100/70 text-xs font-semibold text-slate-700">
+                <tr className="border-b border-slate-200 bg-[#F1F4F8] text-xs font-semibold text-slate-700">
                   <th className="px-3 py-3 text-center whitespace-nowrap">No</th>
                   {showNisColumn && <th className="px-3 py-3 whitespace-nowrap">NIS</th>}
                   {showClassColumn && <th className="px-3 py-3 whitespace-nowrap">Kelas</th>}
@@ -729,8 +841,8 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                             ? 'Klik 2x untuk mengubah judul kolom UH'
                             : col.label
                         }
-                        className={`border-l border-slate-200/80 px-2.5 py-3 text-right whitespace-nowrap ${
-                          isUh ? 'cursor-pointer hover:bg-blue-50/70' : ''
+                        className={`border-l border-slate-200/70 px-2.5 py-3 text-right whitespace-nowrap ${
+                          isUh ? 'cursor-pointer hover:bg-brand-50/80' : ''
                         }`}
                       >
                         {isEditingTitle ? (
@@ -748,7 +860,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 setEditingUhKey(null);
                               }
                             }}
-                            className="w-full rounded border border-blue-600 bg-white px-1.5 py-0.5 text-right text-xs font-semibold text-slate-900 outline-none"
+                            className="w-full rounded border border-brand-700 bg-white px-1.5 py-0.5 text-right text-xs font-semibold text-slate-900 outline-none"
                           />
                         ) : (
                           <div className="inline-flex items-center justify-end gap-1">
@@ -782,7 +894,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                               onDoubleClick={(e) => e.stopPropagation()}
                               title={`Salin nilai ${col.shortLabel} dari Excel`}
                               aria-label={`Salin nilai ${col.shortLabel} dari Excel`}
-                              className="rounded p-1 text-slate-400 transition-colors hover:bg-blue-100 hover:text-blue-700"
+                              className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700"
                             >
                               <FileSpreadsheet className="h-3.5 w-3.5" />
                             </button>
@@ -792,10 +904,10 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     );
                   })}
 
-                  <th className="border-l border-slate-200 bg-blue-50/70 px-3 py-3 text-right text-blue-900 whitespace-nowrap">
+                  <th className="border-l border-slate-200 bg-brand-50 px-3 py-3 text-right text-brand-900 whitespace-nowrap">
                     Nilai Akhir
                   </th>
-                  <th className="bg-slate-100 px-2.5 py-3 text-right text-slate-700 whitespace-nowrap">
+                  <th className="bg-[#F1F4F8] px-2.5 py-3 text-right text-slate-700 whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1">
                       <span>Nilai Sebelumnya</span>
                       <button
@@ -808,7 +920,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         }
                         title="Salin Nilai Sebelumnya dari Excel"
                         aria-label="Salin Nilai Sebelumnya dari Excel"
-                        className="rounded p-1 text-slate-400 transition-colors hover:bg-blue-100 hover:text-blue-700"
+                        className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700"
                       >
                         <FileSpreadsheet className="h-3.5 w-3.5" />
                       </button>
@@ -828,18 +940,18 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   return (
                     <tr
                       key={row.student.id}
-                      className="transition-colors hover:bg-slate-50/80"
+                      className="transition-colors hover:bg-[#F7FAFD]"
                     >
                       <td className="px-3 py-2.5 text-center font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap">
                         {idx + 1}
                       </td>
                       {showNisColumn && (
-                        <td className="px-3 py-2.5 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                        <td className="px-3 py-2.5 font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
                           {row.student.nis}
                         </td>
                       )}
                       {showClassColumn && (
-                        <td className="px-3 py-2.5 text-xs font-medium text-slate-700 whitespace-nowrap">
+                        <td className="px-3 py-2.5 text-xs font-medium text-slate-600 whitespace-nowrap">
                           {row.className}
                         </td>
                       )}
@@ -867,12 +979,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 onUpdateScore(row.student.id, col.key, val)
                               }
                               ariaLabel={`Nilai ${col.shortLabel} untuk ${row.student.name}`}
-                              className="w-full rounded border border-transparent bg-slate-50 px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors hover:border-slate-300 focus:border-blue-600 focus:bg-white"
+                              className="w-full rounded-md border border-transparent bg-[#F8FAFC] px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10"
                             />
                             {showConvertedSub &&
                               bounds.enabled &&
                               convVal !== null && (
-                                <div className="mt-0.5 pr-1 font-mono text-[11px] tabular-nums text-blue-700">
+                                <div className="mt-0.5 pr-1 font-mono text-[11px] tabular-nums text-brand-700">
                                   → {formatScore(convVal, 1)}
                                 </div>
                               )}
@@ -881,13 +993,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       })}
 
                       {/* Nilai Akhir */}
-                      <td className="border-l border-slate-200 bg-blue-50/30 px-3 py-2.5 text-right align-middle whitespace-nowrap">
+                      <td className="border-l border-slate-200/80 bg-brand-50/45 px-3 py-2.5 text-right align-middle whitespace-nowrap">
                         <span
                           className={`font-mono text-sm font-semibold tabular-nums ${
                             isMissing
                               ? 'text-slate-400'
                               : isPassed
-                              ? 'text-blue-800'
+                              ? 'text-brand-800'
                               : 'text-red-700'
                           }`}
                         >
@@ -901,14 +1013,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       </td>
 
                       {/* Nilai Sebelumnya (editable like UH) */}
-                      <td className="bg-slate-50/50 px-2 py-2 text-right align-middle whitespace-nowrap">
+                      <td className="bg-[#F8FAFC]/80 px-2 py-2 text-right align-middle whitespace-nowrap">
                         <ScoreCellInput
                           value={row.student.scores['NILAI_SEBELUMNYA'] ?? null}
                           onChange={(val) =>
                             onUpdateScore(row.student.id, 'NILAI_SEBELUMNYA', val)
                           }
                           ariaLabel={`Nilai Sebelumnya untuk ${row.student.name}`}
-                          className="w-full rounded border border-transparent bg-white/80 px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-blue-600 focus:bg-white"
+                          className="w-full rounded-md border border-transparent bg-white/90 px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10"
                         />
                       </td>
 
@@ -956,7 +1068,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
 
               {/* Statistical Summary Footer */}
               <tfoot>
-                <tr className="border-t border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                <tr className="border-t border-slate-200 bg-[#F7F9FB] text-xs font-medium text-slate-600">
                   <td colSpan={leadingColCount} className="px-3 py-3 text-left">
                     Rata-rata Tampilan (Asli) &amp; Rentang Min–Maks
                   </td>
@@ -965,7 +1077,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     return (
                       <td
                         key={`raw-summary-${col.key}`}
-                        className="border-l border-slate-200/80 px-2.5 py-3 text-right font-mono tabular-nums"
+                        className="border-l border-slate-200/70 px-2.5 py-3 text-right font-mono tabular-nums"
                       >
                         {st && st.count > 0 ? (
                           <div>
@@ -984,14 +1096,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   })}
                   <td
                     rowSpan={2}
-                    className="border-l border-slate-200 bg-blue-50/40 px-3 py-3 text-right align-middle font-mono tabular-nums"
+                    className="border-l border-slate-200/80 bg-brand-50/55 px-3 py-3 text-right align-middle font-mono tabular-nums"
                   >
                     {summaryStats.avgFinal !== null ? (
                       <div>
-                        <div className="font-semibold text-blue-800">
+                        <div className="font-semibold text-brand-800">
                           {summaryStats.avgFinal.toFixed(1)}
                         </div>
-                        <div className="text-[10px] text-blue-600/80">
+                        <div className="text-[10px] text-brand-600">
                           {formatScore(
                             summaryStats.minFinal,
                             config.roundingMode && config.roundingMode !== 'none'
@@ -1012,7 +1124,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   </td>
                   <td
                     rowSpan={2}
-                    className="bg-slate-100/70 px-3 py-3 text-right align-middle font-mono tabular-nums"
+                    className="bg-[#F1F4F8] px-3 py-3 text-right align-middle font-mono tabular-nums"
                   >
                     {summaryStats.avgPrev !== null ? (
                       <div>
@@ -1046,7 +1158,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   </td>
                 </tr>
 
-                <tr className="border-t border-slate-200/80 bg-blue-50/25 text-xs font-medium text-blue-900">
+                <tr className="border-t border-slate-200/70 bg-brand-50/35 text-xs font-medium text-brand-900">
                   <td colSpan={leadingColCount} className="px-3 py-3 text-left">
                     Rata-rata Tampilan (Konversi) &amp; Rentang Min–Maks
                   </td>
@@ -1055,14 +1167,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     return (
                       <td
                         key={`conv-summary-${col.key}`}
-                        className="border-l border-slate-200/80 px-2.5 py-3 text-right font-mono tabular-nums"
+                        className="border-l border-slate-200/70 px-2.5 py-3 text-right font-mono tabular-nums"
                       >
                         {st && st.count > 0 ? (
                           <div>
-                            <div className="font-semibold text-blue-800">
+                            <div className="font-semibold text-brand-800">
                               {st.mean.toFixed(1)}
                             </div>
-                            <div className="text-[10px] text-blue-600/80">
+                            <div className="text-[10px] text-brand-600">
                               {formatScore(st.min, 1)}–{formatScore(st.max, 1)}
                             </div>
                           </div>

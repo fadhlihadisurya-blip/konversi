@@ -283,7 +283,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 pb-5">
+      <div className="border-b border-slate-200/80 pb-5">
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">
           Ekspor &amp; Impor Excel
         </h1>
@@ -294,9 +294,9 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Export Panel */}
-        <section className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-5">
+        <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-5">
           <div className="flex items-center gap-2.5">
-            <FileSpreadsheet className="h-5 w-5 text-blue-700" />
+            <FileSpreadsheet className="h-5 w-5 text-brand-700" />
             <h2 className="text-base font-semibold text-slate-900">
               Ekspor Nilai ke Excel (.xlsx)
             </h2>
@@ -317,7 +317,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                 id="export-class-filter"
                 value={exportClassFilter}
                 onChange={(e) => setExportClassFilter(e.target.value)}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               >
                 <option value="ALL">Semua Kelas ({students.length} Murid)</option>
                 <optgroup label="Filter per Tingkat (Grade)">
@@ -345,14 +345,14 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                 type="checkbox"
                 checked={includeRegressionSheet}
                 onChange={(e) => setIncludeRegressionSheet(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#244673]"
               />
               <span>
                 Sertakan sheet kedua berisi konfigurasi batas regresi linier per tingkat (Kelas 10, 11, 12), rekomendasi, dan formula nilai akhir.
               </span>
             </label>
 
-            <div className="rounded-md border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
+            <div className="rounded-lg border border-slate-200/80 bg-[#F8FAFC] p-3.5 text-xs text-slate-600">
               <div className="flex justify-between">
                 <span>Target Ekspor:</span>
                 <span className="font-medium text-slate-900">{exportClassName}</span>
@@ -376,7 +376,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                 type="button"
                 onClick={handleExport}
                 disabled={exportRows.length === 0}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-blue-700 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:bg-slate-300 whitespace-nowrap"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2.5 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:bg-slate-300 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5" />
                 Ekspor Excel (.xlsx)
@@ -384,7 +384,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadTemplate}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
               >
                 Unduh Template
               </button>
@@ -393,9 +393,9 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
         </section>
 
         {/* Import Panel */}
-        <section className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-7">
+        <section className="rounded-xl border border-slate-200/80 bg-white p-6 lg:col-span-7">
           <div className="flex items-center gap-2.5">
-            <Upload className="h-5 w-5 text-blue-700" />
+            <Upload className="h-5 w-5 text-brand-700" />
             <h2 className="text-base font-semibold text-slate-900">
               Impor Data Murid &amp; Nilai dari Excel
             </h2>
@@ -419,7 +419,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                 id="import-class-filter"
                 value={importClassFilter}
                 onChange={(e) => handleImportFilterChange(e.target.value)}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               >
                 <option value="ALL">Semua Kelas (sesuai kolom Kelas Excel)</option>
                 <optgroup label="Filter per Tingkat (Grade)">
@@ -452,7 +452,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                 onChange={(e) =>
                   setDuplicateStrategy(e.target.value as DuplicateStrategy)
                 }
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               >
                 <option value="skip">Lewati murid kembar (cegah duplikasi)</option>
                 <option value="update">Perbarui nilai murid yang sudah ada</option>
@@ -461,7 +461,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
           </div>
 
           <div className="mt-4">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-6 py-6 text-center transition-colors hover:border-blue-500 hover:bg-blue-50/30">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-[#F8FAFC] px-6 py-7 text-center transition-colors hover:border-brand-600 hover:bg-brand-50/40">
               <Upload className="h-6 w-6 text-slate-400" />
               <span className="mt-2 text-sm font-medium text-slate-800">
                 {selectedFileName || 'Pilih file .xlsx, .xls, atau .csv'}
@@ -480,14 +480,14 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
           </div>
 
           {parseError && (
-            <div className="mt-4 flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+            <div className="mt-4 flex items-center gap-2 rounded-lg border border-red-200/80 bg-red-50 px-4 py-3 text-xs text-red-700">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{parseError}</span>
             </div>
           )}
 
           {importReport && (
-            <div className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
+            <div className="mt-4 rounded-lg border border-emerald-200/80 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">
               <div className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 Impor Selesai
@@ -507,8 +507,8 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
 
       {/* Live Excel Preview Table */}
       {previewRows.length > 0 && (
-        <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-          <div className="flex flex-col gap-3 border-b border-slate-200 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <section className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+          <div className="flex flex-col gap-3 border-b border-slate-200/80 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
                 Pratinjau Impor: {selectedFileName}
@@ -538,7 +538,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                   setSelectedFileName('');
                   if (fileInputRef.current) fileInputRef.current.value = '';
                 }}
-                className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
               >
                 Batal
               </button>
@@ -549,7 +549,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
                   previewSummary.newCount === 0 &&
                   !(duplicateStrategy === 'update' && previewSummary.dupExisting > 0)
                 }
-                className="rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:bg-slate-300 whitespace-nowrap"
+                className="rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:bg-slate-300 whitespace-nowrap"
               >
                 Konfirmasi Impor
               </button>
@@ -559,7 +559,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
           <div className="max-h-96 overflow-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600">
+                <tr className="border-b border-slate-200/80 bg-[#F7F9FB] font-semibold text-slate-600">
                   <th className="px-4 py-2.5">Baris</th>
                   <th className="px-4 py-2.5">NIS</th>
                   <th className="px-4 py-2.5">Kelas</th>
@@ -574,7 +574,7 @@ export const ExcelTransferView: React.FC<ExcelTransferViewProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {previewRows.map((row) => (
-                  <tr key={row.rowNumber} className="hover:bg-slate-50">
+                  <tr key={row.rowNumber} className="hover:bg-[#F7FAFD]">
                     <td className="px-4 py-2.5 font-mono tabular-nums text-slate-400">
                       {row.rowNumber}
                     </td>

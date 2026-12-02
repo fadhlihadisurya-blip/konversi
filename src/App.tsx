@@ -77,7 +77,9 @@ export default function App() {
   const [config, setConfig] = useState<AssessmentConfig>(INITIAL_CONFIG);
 
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
-  const [selectedClassId, setSelectedClassId] = useState<string>('ALL_IN_GRADE');
+  const [selectedClassIds, setSelectedClassIds] = useState<string[] | null>(
+    null
+  );
 
   const [studentModalOpen, setStudentModalOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -86,7 +88,11 @@ export default function App() {
   const [bulkPasteClass, setBulkPasteClass] = useState<ClassRoom | null>(null);
 
   const pendingStudentTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingStudentPayloadsRef = useRef<
+    Map<string, Record<string, number | null>>
+  >(new Map());
   const pendingConfigTimerRef = useRef<number | null>(null);
+  const pendingConfigPayloadRef = useRef<AssessmentConfig | null>(null);
 
   const reportAsyncError = (err: unknown) => {
     setAsyncError(err instanceof Error ? err : new Error(String(err)));
@@ -173,33 +179,68 @@ export default function App() {
 
     void init();
 
+    const flushPendingWrites = () => {
+      if (!currentUser) return;
+      if (pendingConfigTimerRef.current !== null) {
+        window.clearTimeout(pendingConfigTimerRef.current);
+        pendingConfigTimerRef.current = null;
+      }
+      if (pendingConfigPayloadRef.current !== null) {
+        const cfg = pendingConfigPayloadRef.current;
+        pendingConfigPayloadRef.current = null;
+        void saveConfigDoc(currentUser.uid, cfg).catch(reportAsyncError);
+      }
+      if (pendingStudentTimersRef.current.size > 0) {
+        for (const timer of pendingStudentTimersRef.current.values()) {
+          window.clearTimeout(timer);
+        }
+        pendingStudentTimersRef.current.clear();
+      }
+      if (pendingStudentPayloadsRef.current.size > 0) {
+        const entries = Array.from(pendingStudentPayloadsRef.current.entries()).map(
+          ([studentId, scores]) => ({ studentId, scores })
+        );
+        pendingStudentPayloadsRef.current.clear();
+        void batchUpdateStudentsScoresDocs(currentUser.uid, entries).catch(
+          reportAsyncError
+        );
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingWrites();
+      }
+    };
+
+    window.addEventListener('pagehide', flushPendingWrites);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       isCancelled = true;
+      window.removeEventListener('pagehide', flushPendingWrites);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingWrites();
       if (unsubscribeProfile) {
         unsubscribeProfile();
       }
       if (unsubscribeWorkspace) {
         unsubscribeWorkspace();
       }
-      for (const timer of pendingStudentTimersRef.current.values()) {
-        window.clearTimeout(timer);
-      }
-      pendingStudentTimersRef.current.clear();
-      if (pendingConfigTimerRef.current !== null) {
-        window.clearTimeout(pendingConfigTimerRef.current);
-        pendingConfigTimerRef.current = null;
-      }
     };
   }, [authReady, currentUser]);
 
-  // Keep selectedClassId valid within selectedGrade
+  // Keep selectedClassIds valid within selectedGrade
   useEffect(() => {
-    if (selectedClassId === 'ALL_IN_GRADE') return;
-    const cls = classes.find((c) => c.id === selectedClassId);
-    if (!cls || cls.grade !== selectedGrade) {
-      setSelectedClassId('ALL_IN_GRADE');
+    if (selectedClassIds === null) return;
+    const validIds = new Set(
+      classes.filter((c) => c.grade === selectedGrade).map((c) => c.id)
+    );
+    const filtered = selectedClassIds.filter((id) => validIds.has(id));
+    if (filtered.length !== selectedClassIds.length) {
+      setSelectedClassIds(filtered);
     }
-  }, [classes, selectedGrade, selectedClassId]);
+  }, [classes, selectedGrade, selectedClassIds]);
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -260,6 +301,28 @@ export default function App() {
 
   const handleSignOut = async () => {
     try {
+      if (currentUser) {
+        if (pendingConfigTimerRef.current !== null) {
+          window.clearTimeout(pendingConfigTimerRef.current);
+          pendingConfigTimerRef.current = null;
+        }
+        if (pendingConfigPayloadRef.current !== null) {
+          const cfg = pendingConfigPayloadRef.current;
+          pendingConfigPayloadRef.current = null;
+          await saveConfigDoc(currentUser.uid, cfg);
+        }
+        for (const timer of pendingStudentTimersRef.current.values()) {
+          window.clearTimeout(timer);
+        }
+        pendingStudentTimersRef.current.clear();
+        if (pendingStudentPayloadsRef.current.size > 0) {
+          const entries = Array.from(
+            pendingStudentPayloadsRef.current.entries()
+          ).map(([studentId, scores]) => ({ studentId, scores }));
+          pendingStudentPayloadsRef.current.clear();
+          await batchUpdateStudentsScoresDocs(currentUser.uid, entries);
+        }
+      }
       await signOut(auth);
     } catch (error) {
       reportAsyncError(error);
@@ -272,7 +335,7 @@ export default function App() {
 
   const handleSelectGrade = (grade: GradeLevel) => {
     setSelectedGrade(grade);
-    setSelectedClassId('ALL_IN_GRADE');
+    setSelectedClassIds(null);
   };
 
   const computeNextConfig = (
@@ -341,8 +404,10 @@ export default function App() {
         if (pendingConfigTimerRef.current !== null) {
           window.clearTimeout(pendingConfigTimerRef.current);
         }
+        pendingConfigPayloadRef.current = resolved;
         pendingConfigTimerRef.current = window.setTimeout(() => {
           pendingConfigTimerRef.current = null;
+          pendingConfigPayloadRef.current = null;
           saveConfigDoc(currentUser.uid, resolved).catch(reportAsyncError);
         }, 400);
       }
@@ -350,18 +415,19 @@ export default function App() {
     });
   };
 
-  // Students displayed in GradeBookView (either all in selectedGrade, or specific class in selectedGrade)
+  // Students displayed in GradeBookView (either all in selectedGrade, or checked classes in selectedGrade)
   const visibleStudents = useMemo(() => {
     const gradeClassIds = new Set(
       classes.filter((c) => c.grade === selectedGrade).map((c) => c.id)
     );
-    if (selectedClassId === 'ALL_IN_GRADE') {
+    if (selectedClassIds === null) {
       return students.filter((s) => gradeClassIds.has(s.classId));
     }
+    const chosenIds = new Set(selectedClassIds);
     return students.filter(
-      (s) => s.classId === selectedClassId && gradeClassIds.has(s.classId)
+      (s) => gradeClassIds.has(s.classId) && chosenIds.has(s.classId)
     );
-  }, [classes, students, selectedGrade, selectedClassId]);
+  }, [classes, students, selectedGrade, selectedClassIds]);
 
   // Pass ALL students so computeStudentRows pools min/max across ALL classes of the same Grade!
   const computedVisibleRows = useMemo(
@@ -386,8 +452,10 @@ export default function App() {
           if (existingTimer !== undefined) {
             window.clearTimeout(existingTimer);
           }
+          pendingStudentPayloadsRef.current.set(studentId, nextScores);
           const timerId = window.setTimeout(() => {
             pendingStudentTimersRef.current.delete(studentId);
+            pendingStudentPayloadsRef.current.delete(studentId);
             updateStudentScoresDoc(currentUser.uid, studentId, nextScores).catch(
               reportAsyncError
             );
@@ -420,6 +488,7 @@ export default function App() {
           window.clearTimeout(existingTimer);
           pendingStudentTimersRef.current.delete(s.id);
         }
+        pendingStudentPayloadsRef.current.delete(s.id);
         const nextScores = sanitizeScores({
           ...s.scores,
           [colKey]: updateMap.get(s.id) ?? null,
@@ -467,6 +536,7 @@ export default function App() {
           window.clearTimeout(existingTimer);
           pendingStudentTimersRef.current.delete(s.id);
         }
+        pendingStudentPayloadsRef.current.delete(s.id);
         const nextScores = { ...s.scores };
         for (let i = deletedIdx; i < currentCount; i++) {
           const nextKey = `UH${i + 1}`;
@@ -593,6 +663,7 @@ export default function App() {
       window.clearTimeout(existingTimer);
       pendingStudentTimersRef.current.delete(studentId);
     }
+    pendingStudentPayloadsRef.current.delete(studentId);
     setStudents((prev) => prev.filter((s) => s.id !== studentId));
     if (currentUser) {
       deleteStudentDoc(currentUser.uid, studentId).catch(reportAsyncError);
@@ -615,7 +686,7 @@ export default function App() {
     };
     setClasses((prev) => [...prev, newClass]);
     setSelectedGrade(data.grade);
-    setSelectedClassId(newClass.id);
+    setSelectedClassIds([newClass.id]);
     if (currentUser) {
       createClassDoc(currentUser.uid, newClass).catch(reportAsyncError);
     }
@@ -644,6 +715,7 @@ export default function App() {
         window.clearTimeout(existingTimer);
         pendingStudentTimersRef.current.delete(sid);
       }
+      pendingStudentPayloadsRef.current.delete(sid);
     }
     setClasses((prev) => prev.filter((c) => c.id !== id));
     setStudents((prev) => prev.filter((s) => s.classId !== id));
@@ -690,8 +762,8 @@ export default function App() {
     const resolvedClass =
       preferredClassId && preferredClassId !== 'ALL_IN_GRADE'
         ? preferredClassId
-        : selectedClassId !== 'ALL_IN_GRADE'
-        ? selectedClassId
+        : selectedClassIds && selectedClassIds.length === 1
+        ? selectedClassIds[0]
         : gradeFallback;
     setModalDefaultClassId(resolvedClass);
     setStudentModalOpen(true);
@@ -705,7 +777,7 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] text-sm text-slate-600">
         Memuat sesi akun...
       </div>
     );
@@ -713,13 +785,13 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4">
-        <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-8 shadow-sm">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F4F6F9] px-4 py-12">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200/90 bg-white p-8 shadow-sm">
           <div className="border-b border-slate-100 pb-5">
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
               Skala Akademik
             </h1>
-            <p className="mt-1.5 text-sm text-slate-600">
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-500">
               Masuk menggunakan username atau email serta password Anda.
             </p>
           </div>
@@ -742,7 +814,7 @@ export default function App() {
                 }}
                 placeholder="username atau email@domain.com"
                 autoComplete="username"
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
               />
             </div>
 
@@ -764,12 +836,12 @@ export default function App() {
                   }}
                   placeholder="Masukkan password"
                   autoComplete="current-password"
-                  className="w-full rounded-md border border-slate-300 bg-white py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2.5 pr-10 pl-3.5 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
                 <button
                   type="button"
                   onClick={() => setShowLoginPassword((prev) => !prev)}
-                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 transition-colors hover:text-slate-700"
                   aria-label={
                     showLoginPassword ? 'Sembunyikan password' : 'Lihat password'
                   }
@@ -784,7 +856,7 @@ export default function App() {
             </div>
 
             {authError && (
-              <div className="rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+              <div className="rounded-lg border border-red-200/80 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
                 {authError}
               </div>
             )}
@@ -792,13 +864,13 @@ export default function App() {
             <button
               type="submit"
               disabled={isSigningIn}
-              className="flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-400"
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               <LogIn className="h-4 w-4" />
               {isSigningIn ? 'Memeriksa...' : 'Masuk'}
             </button>
 
-            <p className="pt-1 text-center text-[11px] text-slate-500">
+            <p className="pt-1 text-center text-[11px] text-slate-400">
               Superadmin masuk menggunakan email dan password pada kolom di atas.
             </p>
           </form>
@@ -809,19 +881,19 @@ export default function App() {
 
   if (accountDisabled) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] px-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200/90 bg-white p-7 shadow-sm">
           <h1 className="text-base font-semibold text-slate-900">
             Akun Dinonaktifkan
           </h1>
-          <p className="mt-2 text-sm text-slate-600">
+          <p className="mt-2 text-sm leading-relaxed text-slate-600">
             Akses akun Anda telah dinonaktifkan oleh Superadmin. Silakan hubungi
             Superadmin untuk mengaktifkan kembali akun Anda.
           </p>
           <button
             type="button"
             onClick={handleSignOut}
-            className="mt-4 inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className="mt-5 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
           >
             <LogOut className="h-4 w-4" />
             Keluar
@@ -833,7 +905,7 @@ export default function App() {
 
   if (!workspaceReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+      <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] text-sm text-slate-600">
         Menyiapkan data nilai dari Firestore...
       </div>
     );
@@ -875,23 +947,23 @@ export default function App() {
     : 'Mata Pelajaran Umum';
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-6 py-3.5">
+    <div className="flex min-h-screen flex-col bg-[#F4F6F9] text-slate-900">
+      {/* Top Bar Contract: 3 clean zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-8 px-6 py-3">
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('gradebook');
             }}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="font-display text-[17px] font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 transition-colors hover:text-brand-700"
           >
             Skala Akademik
           </a>
 
           <nav
-            className="hidden items-center gap-7 md:flex"
+            className="hidden items-center gap-6 lg:gap-7 md:flex"
             aria-label="Navigasi utama"
           >
             {navItems.map((item) => {
@@ -901,13 +973,19 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`border-b-2 py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`relative py-2 text-[13px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'border-blue-700 text-blue-700'
-                      : 'border-transparent text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                      ? 'text-brand-700'
+                      : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
                   {item.label}
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 -bottom-[13px] h-[2px] rounded-full bg-brand-700"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -915,25 +993,28 @@ export default function App() {
 
           <div className="flex items-center gap-3 shrink-0">
             <span
-              className="hidden max-w-[240px] truncate text-xs font-medium text-slate-600 sm:inline"
+              className="hidden max-w-[230px] truncate text-xs text-slate-500 sm:inline"
               title={`${userDisplayLabel} · ${roleDisplayLabel}`}
             >
-              {userDisplayLabel} · {roleDisplayLabel}
+              <span className="font-medium text-slate-700">
+                {userDisplayLabel}
+              </span>{' '}
+              <span aria-hidden="true">·</span> {roleDisplayLabel}
             </span>
             <button
               type="button"
               onClick={handleSignOut}
               title="Keluar akun"
               aria-label="Keluar akun"
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5 text-slate-500" />
               <span className="hidden sm:inline">Keluar</span>
             </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-4 overflow-x-auto border-t border-slate-100 px-6 py-2 md:hidden">
+        <div className="flex items-center gap-5 overflow-x-auto border-t border-slate-100 px-6 py-2 md:hidden">
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
@@ -941,10 +1022,10 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`border-b-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
+                className={`border-b-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                   isActive
-                    ? 'border-blue-700 text-blue-700'
-                    : 'border-transparent text-slate-600'
+                    ? 'border-brand-700 text-brand-700'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
                 }`}
               >
                 {item.label}
@@ -954,7 +1035,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-6 py-8">
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-7">
         {activeTab === 'gradebook' && (
           <GradeBookView
             classes={classes}
@@ -962,9 +1043,9 @@ export default function App() {
             computedRows={computedVisibleRows}
             config={config}
             selectedGrade={selectedGrade}
-            selectedClassId={selectedClassId}
+            selectedClassIds={selectedClassIds}
             onSelectGrade={handleSelectGrade}
-            onSelectClass={setSelectedClassId}
+            onChangeSelectedClassIds={setSelectedClassIds}
             onUpdateConfig={handleUpdateConfig}
             onUpdateScore={handleUpdateScore}
             onBulkUpdateScores={handleBulkUpdateColumnScores}
@@ -1038,13 +1119,10 @@ export default function App() {
         )}
       </main>
 
-      <footer className="mt-12 border-t border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-6 py-4 text-xs text-slate-500 sm:flex-row sm:items-center">
+      <footer className="mt-10 border-t border-slate-200/80 bg-white">
+        <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-6 py-4 text-xs text-slate-400 sm:flex-row sm:items-center">
           <span>Skala Akademik · Sistem Konversi Nilai Guru</span>
-          <span>
-            Seluruh data tersimpan di Firestore · Konversi terpisah per tingkat
-            (Kelas 10, 11, 12)
-          </span>
+          <span>Konversi terpisah per tingkat (Kelas 10, 11, 12)</span>
         </div>
       </footer>
 

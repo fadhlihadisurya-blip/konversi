@@ -135,7 +135,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-slate-200/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             Manajemen Kelas &amp; Daftar Murid
@@ -158,9 +158,9 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left Column: Class Directory + Create Form */}
         <div className="space-y-5 lg:col-span-4">
-          <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="rounded-xl border border-slate-200/80 bg-white p-5">
             <h2 className="text-sm font-semibold text-slate-900">Buat Kelas Baru</h2>
-            <form onSubmit={handleCreateClass} className="mt-3 space-y-3">
+            <form onSubmit={handleCreateClass} className="mt-3.5 space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
                   Nama Kelas
@@ -173,7 +173,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                     setClassError(null);
                   }}
                   placeholder="Contoh: XI IPA 2"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                 />
               </div>
 
@@ -185,7 +185,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                   <select
                     value={newGrade}
                     onChange={(e) => setNewGrade(Number(e.target.value) as GradeLevel)}
-                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-blue-600"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   >
                     {GRADE_LEVELS.map((g) => (
                       <option key={g} value={g}>
@@ -204,7 +204,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                     max={100}
                     value={newKkm}
                     onChange={(e) => setNewKkm(e.target.value)}
-                    className="no-spinner w-full rounded-md border border-slate-300 px-3 py-2 text-right font-mono text-sm tabular-nums text-slate-900 outline-none focus:border-blue-600"
+                    className="no-spinner w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-right font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
                   />
                 </div>
               </div>
@@ -218,7 +218,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
 
               <button
                 type="submit"
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Tambah Kelas
@@ -226,8 +226,8 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
             </form>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-            <div className="border-b border-slate-200 bg-slate-50 px-5 py-3">
+          <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+            <div className="border-b border-slate-200/80 bg-[#F7F9FB] px-5 py-3">
               <h2 className="text-xs font-semibold text-slate-700">Daftar Kelas</h2>
             </div>
 
@@ -246,7 +246,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                     <li
                       key={cls.id}
                       className={`px-5 py-3.5 transition-colors ${
-                        isSelected ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                        isSelected ? 'bg-brand-50/70' : 'hover:bg-[#F8FAFC]'
                       }`}
                     >
                       {isEditing ? (
@@ -256,14 +256,14 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                               type="text"
                               value={editClassName}
                               onChange={(e) => setEditClassName(e.target.value)}
-                              className="col-span-2 rounded border border-slate-300 px-2.5 py-1.5 text-sm font-medium text-slate-900 outline-none focus:border-blue-600"
+                              className="col-span-2 rounded-md border border-slate-200 px-2.5 py-1.5 text-sm font-medium text-slate-900 outline-none focus:border-brand-700"
                             />
                             <select
                               value={editGrade}
                               onChange={(e) =>
                                 setEditGrade(Number(e.target.value) as GradeLevel)
                               }
-                              className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 outline-none focus:border-blue-600"
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800 outline-none focus:border-brand-700"
                             >
                               {GRADE_LEVELS.map((g) => (
                                 <option key={g} value={g}>
@@ -277,7 +277,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                               type="text"
                               value={editSubject}
                               onChange={(e) => setEditSubject(e.target.value)}
-                              className="col-span-2 rounded border border-slate-300 px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-blue-600"
+                              className="col-span-2 rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-700 outline-none focus:border-brand-700"
                             />
                             <input
                               type="number"
@@ -285,21 +285,21 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                               max={100}
                               value={editKkm}
                               onChange={(e) => setEditKkm(e.target.value)}
-                              className="no-spinner rounded border border-slate-300 px-2 py-1 text-right font-mono text-xs tabular-nums"
+                              className="no-spinner rounded-md border border-slate-200 px-2 py-1 text-right font-mono text-xs tabular-nums focus:border-brand-700 outline-none"
                             />
                           </div>
                           <div className="flex justify-end gap-1.5 pt-1">
                             <button
                               type="button"
                               onClick={() => setEditingClassId(null)}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
                             >
                               <X className="h-3 w-3" /> Batal
                             </button>
                             <button
                               type="button"
                               onClick={() => saveEditClass(cls.id)}
-                              className="inline-flex items-center gap-1 rounded bg-blue-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-800"
+                              className="inline-flex items-center gap-1 rounded-md bg-brand-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-brand-800"
                             >
                               <Check className="h-3 w-3" /> Simpan
                             </button>
@@ -314,7 +314,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                           >
                             <div
                               className={`text-sm font-semibold ${
-                                isSelected ? 'text-blue-800' : 'text-slate-900'
+                                isSelected ? 'text-brand-800' : 'text-slate-900'
                               }`}
                             >
                               {cls.name}
@@ -332,7 +332,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                             <button
                               type="button"
                               onClick={() => startEditClass(cls)}
-                              className="rounded p-1.5 text-slate-400 transition-colors hover:bg-slate-200/60 hover:text-slate-700"
+                              className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-200/60 hover:text-slate-700"
                               title="Edit kelas"
                               aria-label={`Edit ${cls.name}`}
                             >
@@ -342,7 +342,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                               type="button"
                               onClick={() => onDeleteClass(cls.id)}
                               disabled={classes.length <= 1}
-                              className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                              className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                               title={
                                 classes.length <= 1
                                   ? 'Minimal harus ada 1 kelas'
@@ -364,8 +364,8 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
         </div>
 
         {/* Right Column: Student Roster for Selected Class */}
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white lg:col-span-8">
-          <div className="flex flex-col gap-3 border-b border-slate-200 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white lg:col-span-8">
+          <div className="flex flex-col gap-3 border-b border-slate-200/80 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
                 {selectedClass
@@ -383,7 +383,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
               <button
                 type="button"
                 onClick={() => onBulkAddStudentsClick(selectedClass)}
-                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-800 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
               >
                 <UserPlus className="h-3.5 w-3.5" />
                 Tambah Murid ke {selectedClass.name}
@@ -404,7 +404,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-sm">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                  <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-xs font-semibold text-slate-600">
                     <th className="w-12 px-4 py-3 text-center">No</th>
                     <th className="px-4 py-3">NIS</th>
                     <th className="px-4 py-3">Nama Lengkap</th>
@@ -413,11 +413,11 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {classStudents.map((student, idx) => (
-                    <tr key={student.id} className="hover:bg-slate-50/70">
+                    <tr key={student.id} className="transition-colors hover:bg-[#F7FAFD]">
                       <td className="px-4 py-3 text-center font-mono text-xs tabular-nums text-slate-400">
                         {idx + 1}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700">
+                      <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-600">
                         {student.nis}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900">
@@ -428,7 +428,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onEditStudentClick(student)}
-                            className="rounded p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                            className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
                             title="Edit murid"
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -436,7 +436,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                           <button
                             type="button"
                             onClick={() => onDeleteStudent(student.id)}
-                            className="rounded p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                            className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
                             title="Hapus murid"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
