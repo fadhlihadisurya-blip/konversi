@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -10,6 +10,7 @@ import {
   School,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ScoreCellInput } from './ScoreCellInput';
 import { PasteColumnScoresModal } from './PasteColumnScoresModal';
@@ -71,6 +72,22 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     key: string;
     label: string;
   } | null>(null);
+  const [pendingDeleteUh, setPendingDeleteUh] = useState<{
+    grade: GradeLevel;
+    key: string;
+    label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pendingDeleteUh) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingDeleteUh(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeleteUh]);
 
   // Double-click inline editing state for UH column titles
   const [editingUhKey, setEditingUhKey] = useState<string | null>(null);
@@ -869,7 +886,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onDeleteUhColumn(selectedGrade, col.key);
+                                  setPendingDeleteUh({
+                                    grade: selectedGrade,
+                                    key: col.key,
+                                    label: col.shortLabel,
+                                  });
                                 }}
                                 onDoubleClick={(e) => e.stopPropagation()}
                                 title={`Hapus kolom ${col.shortLabel} beserta nilainya`}
@@ -1199,6 +1220,77 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
         targetRows={filteredRows}
         onApplyScores={onBulkUpdateScores}
       />
+
+      {pendingDeleteUh && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-uh-confirm-title"
+          onClick={() => setPendingDeleteUh(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200/90 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-600">
+                  <AlertTriangle className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2
+                    id="delete-uh-confirm-title"
+                    className="text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    Konfirmasi Hapus Kolom {pendingDeleteUh.label}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Kelas {pendingDeleteUh.grade}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteUh(null)}
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="px-6 py-5">
+              <p className="text-sm font-semibold text-slate-900">
+                Yakin nih mau hapus nilai ini ???
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                Kolom <strong className="text-slate-700">{pendingDeleteUh.label}</strong> beserta seluruh nilai murid pada kolom tersebut di Kelas {pendingDeleteUh.grade} akan dihapus permanen.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 border-t border-slate-200/80 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteUh(null)}
+                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteUhColumn(pendingDeleteUh.grade, pendingDeleteUh.key);
+                  setPendingDeleteUh(null);
+                }}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 whitespace-nowrap shrink-0"
+              >
+                Ya, Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
