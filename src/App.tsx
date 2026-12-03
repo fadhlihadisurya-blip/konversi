@@ -31,6 +31,7 @@ import {
 import {
   ActiveTab,
   AssessmentConfig,
+  ClassGender,
   ClassRoom,
   GradeLevel,
   RegressionBounds,
@@ -672,6 +673,8 @@ export default function App() {
 
   const handleCreateClass = (data: {
     name: string;
+    baseName?: string;
+    gender?: ClassGender;
     grade: GradeLevel;
     subject: string;
     kkm: number;
@@ -679,6 +682,8 @@ export default function App() {
     const newClass: ClassRoom = {
       id: `cls-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: data.name,
+      ...(data.baseName ? { baseName: data.baseName } : {}),
+      ...(data.gender ? { gender: data.gender } : {}),
       grade: data.grade,
       subject: data.subject,
       kkm: data.kkm,
@@ -694,7 +699,14 @@ export default function App() {
 
   const handleUpdateClass = (
     id: string,
-    data: { name: string; grade: GradeLevel; subject: string; kkm: number }
+    data: {
+      name: string;
+      baseName?: string;
+      gender?: ClassGender;
+      grade: GradeLevel;
+      subject: string;
+      kkm: number;
+    }
   ) => {
     setClasses((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...data } : c))

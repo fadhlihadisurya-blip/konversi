@@ -37,6 +37,7 @@ import {
 } from '../data/seedData';
 import {
   AssessmentConfig,
+  ClassGender,
   ClassRoom,
   GradeLevel,
   RegressionBounds,
@@ -118,6 +119,12 @@ function parseLegacyLocalStorageData(): {
         classes = parsed.map((c) => ({
           id: c.id ?? `cls-${Math.random().toString(36).slice(2, 7)}`,
           name: c.name ?? 'Kelas 10',
+          ...(typeof c.baseName === 'string' && c.baseName.trim()
+            ? { baseName: c.baseName.trim() }
+            : {}),
+          ...(c.gender === 'Putra' || c.gender === 'Putri'
+            ? { gender: c.gender }
+            : {}),
           grade:
             c.grade === 10 || c.grade === 11 || c.grade === 12
               ? c.grade
@@ -1202,9 +1209,19 @@ export function subscribeWorkspace(
     (snapshot) => {
       const list: ClassRoom[] = snapshot.docs.map((d) => {
         const data = d.data();
+        const gender: ClassGender | undefined =
+          data.gender === 'Putra' || data.gender === 'Putri'
+            ? data.gender
+            : undefined;
+        const baseName =
+          typeof data.baseName === 'string' && data.baseName.trim()
+            ? data.baseName.trim()
+            : undefined;
         return {
           id: String(data.id ?? d.id),
           name: String(data.name ?? 'Kelas'),
+          ...(baseName ? { baseName } : {}),
+          ...(gender ? { gender } : {}),
           grade: clampGrade(Number(data.grade ?? 10)),
           subject: String(data.subject ?? 'Mata Pelajaran Umum'),
           kkm: typeof data.kkm === 'number' ? data.kkm : 75,
@@ -1284,10 +1301,17 @@ export async function createClassDoc(
   const safeId = sanitizeDocId(cls.id, 'cls');
   const path = `users/${uid}/classes/${safeId}`;
   try {
+    const cleanBaseName = cls.baseName?.trim()
+      ? clampString(cls.baseName, 'Kelas', 60)
+      : undefined;
+    const cleanGender: ClassGender | undefined =
+      cls.gender === 'Putra' || cls.gender === 'Putri' ? cls.gender : undefined;
     await setDoc(doc(db, 'users', uid, 'classes', safeId), {
       id: safeId,
       ownerId: uid,
       name: clampString(cls.name, 'Kelas Baru', 80),
+      ...(cleanBaseName ? { baseName: cleanBaseName } : {}),
+      ...(cleanGender ? { gender: cleanGender } : {}),
       grade: clampGrade(cls.grade),
       subject: clampString(cls.subject, 'Mata Pelajaran Umum', 100),
       kkm: clampKkm(cls.kkm),
@@ -1302,12 +1326,26 @@ export async function createClassDoc(
 export async function updateClassDoc(
   uid: string,
   classId: string,
-  data: { name: string; grade: GradeLevel; subject: string; kkm: number }
+  data: {
+    name: string;
+    baseName?: string;
+    gender?: ClassGender;
+    grade: GradeLevel;
+    subject: string;
+    kkm: number;
+  }
 ): Promise<void> {
   const path = `users/${uid}/classes/${classId}`;
   try {
+    const cleanBaseName = data.baseName?.trim()
+      ? clampString(data.baseName, 'Kelas', 60)
+      : undefined;
+    const cleanGender: ClassGender | undefined =
+      data.gender === 'Putra' || data.gender === 'Putri' ? data.gender : undefined;
     await updateDoc(doc(db, 'users', uid, 'classes', classId), {
       name: clampString(data.name, 'Kelas', 80),
+      ...(cleanBaseName ? { baseName: cleanBaseName } : {}),
+      ...(cleanGender ? { gender: cleanGender } : {}),
       grade: clampGrade(data.grade),
       subject: clampString(data.subject, 'Mata Pelajaran Umum', 100),
       kkm: clampKkm(data.kkm),

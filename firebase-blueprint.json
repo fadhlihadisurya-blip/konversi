@@ -211,7 +211,19 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80,
-          "description": "Class display name (e.g., X IPA 1)."
+          "description": "Class display name composed of grade, baseName, and gender (e.g., 10 MIPA 1 Putra)."
+        },
+        "baseName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Short class name before grade/gender formatting (e.g., MIPA 1)."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Putra", "Putri"],
+          "maxLength": 10,
+          "description": "Class gender category ('Putra' or 'Putri')."
         },
         "grade": {
           "type": "number",

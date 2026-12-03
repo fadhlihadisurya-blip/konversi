@@ -1,6 +1,7 @@
 import {
   AssessmentColumn,
   AssessmentConfig,
+  ClassGender,
   ClassRoom,
   ColumnRecommendation,
   ColumnStats,
@@ -18,6 +19,59 @@ export function inferGradeFromClassName(name: string): GradeLevel {
   if (/^(XII|12)\b/.test(upper) || /\b(XII|12)\b/.test(upper)) return 12;
   if (/^(XI|11)\b/.test(upper) || /\b(XI|11)\b/.test(upper)) return 11;
   return 10;
+}
+
+export function normalizeClassBaseName(
+  grade: GradeLevel,
+  rawName: string
+): string {
+  let clean = (rawName ?? '').trim().replace(/\s+/g, ' ');
+  const gradePrefixRegex = new RegExp(`^${grade}\\s+`, 'i');
+  clean = clean.replace(gradePrefixRegex, '').trim();
+  clean = clean.replace(/\s+(putra|putri)$/i, '').trim();
+  return clean;
+}
+
+export function formatClassFullName(
+  grade: GradeLevel,
+  rawName: string,
+  gender: ClassGender
+): string {
+  const cleanBase = normalizeClassBaseName(grade, rawName);
+  if (!cleanBase) return '';
+  return `${grade} ${cleanBase} ${gender}`;
+}
+
+export function parseClassParts(cls: ClassRoom): {
+  grade: GradeLevel;
+  baseName: string;
+  gender: ClassGender;
+} {
+  const inferredGender: ClassGender =
+    cls.gender === 'Putri' || cls.gender === 'Putra'
+      ? cls.gender
+      : /\bputri$/i.test(cls.name.trim())
+      ? 'Putri'
+      : 'Putra';
+  const baseName =
+    cls.baseName?.trim() ||
+    normalizeClassBaseName(cls.grade, cls.name) ||
+    cls.name.trim();
+  return {
+    grade: cls.grade,
+    baseName,
+    gender: inferredGender,
+  };
+}
+
+export function getClassGender(cls: ClassRoom): ClassGender | null {
+  if (cls.gender === 'Putra' || cls.gender === 'Putri') {
+    return cls.gender;
+  }
+  const trimmed = cls.name.trim();
+  if (/\bputri\b/i.test(trimmed)) return 'Putri';
+  if (/\bputra\b/i.test(trimmed)) return 'Putra';
+  return null;
 }
 
 export function getAssessmentColumns(

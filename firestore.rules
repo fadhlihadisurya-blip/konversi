@@ -153,7 +153,7 @@ service cloud.firestore {
 
     function isValidClassRoom(data, userId, classId) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
         && data.id is string
         && isValidId(data.id)
         && data.id == classId
@@ -163,6 +163,8 @@ service cloud.firestore {
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 80
+        && (!('baseName' in data) || (data.baseName is string && data.baseName.size() >= 1 && data.baseName.size() <= 60))
+        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 10 && data.gender in ['Putra', 'Putri']))
         && data.grade is int
         && data.grade in [10, 11, 12]
         && data.subject is string
@@ -364,7 +366,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'grade', 'subject', 'kkm', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'updatedAt']);
         allow delete: if isOwner(userId)
           && isValidId(classId)
           && exists(/databases/$(database)/documents/users/$(userId));

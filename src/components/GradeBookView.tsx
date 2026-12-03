@@ -16,6 +16,7 @@ import { ScoreCellInput } from './ScoreCellInput';
 import { PasteColumnScoresModal } from './PasteColumnScoresModal';
 import {
   AssessmentConfig,
+  ClassGender,
   ClassRoom,
   ComputedStudentRow,
   GradeLevel,
@@ -23,8 +24,10 @@ import {
 } from '../types/academic';
 import {
   computeColumnStats,
+  computeStudentRows,
   formatScore,
   getAssessmentColumns,
+  getClassGender,
   getGradeRegressionBounds,
   GRADE_LEVELS,
 } from '../utils/gradeMath';
@@ -230,6 +233,105 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     }
     return { rawStatsMap, convertedStatsMap };
   }, [filteredRows, cols]);
+
+  const genderRawSummary = useMemo(() => {
+    const classGenderMap = new Map<string, ClassGender | null>();
+    for (const cls of gradeClasses) {
+      classGenderMap.set(cls.id, getClassGender(cls));
+    }
+
+    const putraVals: number[] = [];
+    const putriVals: number[] = [];
+
+    for (const s of gradeStudents) {
+      const g = classGenderMap.get(s.classId) ?? null;
+      if (!g) continue;
+      for (const col of cols) {
+        const val = s.scores[col.key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          if (g === 'Putra') {
+            putraVals.push(val);
+          } else {
+            putriVals.push(val);
+          }
+        }
+      }
+    }
+
+    const summarize = (vals: number[]) => {
+      if (vals.length === 0) {
+        return {
+          avg: null as number | null,
+          min: null as number | null,
+          max: null as number | null,
+        };
+      }
+      const sum = vals.reduce((acc, v) => acc + v, 0);
+      return {
+        avg: sum / vals.length,
+        min: Math.min(...vals),
+        max: Math.max(...vals),
+      };
+    };
+
+    return {
+      putra: summarize(putraVals),
+      putri: summarize(putriVals),
+    };
+  }, [gradeClasses, gradeStudents, cols]);
+
+  const gradeComputedRows = useMemo(
+    () => computeStudentRows(gradeStudents, classes, students, config),
+    [gradeStudents, classes, students, config]
+  );
+
+  const genderRaportSummary = useMemo(() => {
+    const classGenderMap = new Map<string, ClassGender | null>();
+    for (const cls of gradeClasses) {
+      classGenderMap.set(cls.id, getClassGender(cls));
+    }
+
+    const putraVals: number[] = [];
+    const putriVals: number[] = [];
+
+    for (const row of gradeComputedRows) {
+      const g = classGenderMap.get(row.student.classId) ?? null;
+      if (!g) continue;
+      if (row.nilaiAkhir !== null && Number.isFinite(row.nilaiAkhir)) {
+        if (g === 'Putra') {
+          putraVals.push(row.nilaiAkhir);
+        } else {
+          putriVals.push(row.nilaiAkhir);
+        }
+      }
+    }
+
+    const summarize = (vals: number[]) => {
+      if (vals.length === 0) {
+        return {
+          avg: null as number | null,
+          min: null as number | null,
+          max: null as number | null,
+        };
+      }
+      const sum = vals.reduce((acc, v) => acc + v, 0);
+      return {
+        avg: sum / vals.length,
+        min: Math.min(...vals),
+        max: Math.max(...vals),
+      };
+    };
+
+    return {
+      putra: summarize(putraVals),
+      putri: summarize(putriVals),
+    };
+  }, [gradeClasses, gradeComputedRows]);
+
+  const raportDecimals =
+    config.roundingMode && config.roundingMode !== 'none'
+      ? config.roundingDecimals ?? 0
+      : 1;
 
   const handleQuickExport = () => {
     const label = isAllClassesSelected
@@ -710,13 +812,69 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-auto border-collapse text-left text-sm">
               <thead>
-                {/* Row 1: Batas Atas (per Grade, directly above each assessment column) */}
+                {/* Row 1 & 2: Asli (Putra/Putri Average/MIN/MAX) + Batas Atas & Batas Bawah per Grade */}
                 <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
                   <th
                     colSpan={leadingColCount}
-                    className="px-3 py-1.5 text-right font-medium text-slate-500"
+                    rowSpan={2}
+                    className="border-b border-slate-200/80 bg-[#F7F9FB] p-0 align-stretch font-normal"
                   >
-                    Batas Atas · Kelas {selectedGrade} (klik 2x nilai untuk ubah)
+                    <table className="h-full w-full border-collapse text-[11px]">
+                      <tbody>
+                        <tr className="border-b border-slate-200/80">
+                          <th
+                            rowSpan={4}
+                            className="w-14 border-r border-slate-200/80 px-2 py-1.5 text-center align-middle font-semibold text-slate-700"
+                          >
+                            Asli
+                          </th>
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-500" />
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-center font-semibold tracking-wide text-slate-700">
+                            PUTRA
+                          </th>
+                          <th className="px-2.5 py-1 text-center font-semibold tracking-wide text-slate-700">
+                            PUTRI
+                          </th>
+                        </tr>
+                        <tr className="border-b border-slate-200/80">
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            Average
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-brand-800">
+                            {genderRawSummary.putra.avg !== null
+                              ? genderRawSummary.putra.avg.toFixed(1)
+                              : '—'}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-brand-800">
+                            {genderRawSummary.putri.avg !== null
+                              ? genderRawSummary.putri.avg.toFixed(1)
+                              : '—'}
+                          </td>
+                        </tr>
+                        <tr className="border-b border-slate-200/80">
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            MIN
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRawSummary.putra.min, 1)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRawSummary.putri.min, 1)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            MAX
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRawSummary.putra.max, 1)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRawSummary.putri.max, 1)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </th>
                   {cols.map((col) => {
                     const bounds = getGradeRegressionBounds(
@@ -735,7 +893,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           startEditBound(col.key, 'upperBound', bounds.upperBound)
                         }
                         title="Klik 2x untuk mengubah Batas Atas"
-                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-brand-700 transition-colors hover:bg-brand-50"
+                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right align-middle font-mono font-semibold tabular-nums text-brand-700 transition-colors hover:bg-brand-50"
                       >
                         {isEditing ? (
                           <input
@@ -766,20 +924,70 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   })}
                   <th
                     colSpan={4}
-                    className="border-l border-slate-200/80 bg-[#F7F9FB] px-3 py-1.5 text-left font-normal text-slate-400"
+                    rowSpan={2}
+                    className="border-b border-l border-slate-200/80 bg-[#F7F9FB] p-0 align-stretch font-normal"
                   >
-                    Rentang regresi berlaku untuk seluruh Kelas {selectedGrade}
+                    <table className="h-full w-full border-collapse text-[11px]">
+                      <tbody>
+                        <tr className="border-b border-slate-200/80">
+                          <th
+                            rowSpan={4}
+                            className="w-20 border-r border-slate-200/80 bg-brand-50/45 px-2.5 py-1.5 text-center align-middle font-semibold tracking-wide text-brand-900"
+                          >
+                            RAPORT
+                          </th>
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-500" />
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-center font-semibold tracking-wide text-slate-700">
+                            PUTRA
+                          </th>
+                          <th className="px-2.5 py-1 text-center font-semibold tracking-wide text-slate-700">
+                            PUTRI
+                          </th>
+                        </tr>
+                        <tr className="border-b border-slate-200/80">
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            Average
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-brand-800">
+                            {genderRaportSummary.putra.avg !== null
+                              ? genderRaportSummary.putra.avg.toFixed(1)
+                              : '—'}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-brand-800">
+                            {genderRaportSummary.putri.avg !== null
+                              ? genderRaportSummary.putri.avg.toFixed(1)
+                              : '—'}
+                          </td>
+                        </tr>
+                        <tr className="border-b border-slate-200/80">
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            MIN
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRaportSummary.putra.min, raportDecimals)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRaportSummary.putri.min, raportDecimals)}
+                          </td>
+                        </tr>
+                        <tr>
+                          <th className="border-r border-slate-200/80 px-2.5 py-1 text-left font-medium text-slate-600">
+                            MAX
+                          </th>
+                          <td className="border-r border-slate-200/80 px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRaportSummary.putra.max, raportDecimals)}
+                          </td>
+                          <td className="px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-slate-700">
+                            {formatScore(genderRaportSummary.putri.max, raportDecimals)}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
                   </th>
                 </tr>
 
                 {/* Row 2: Batas Bawah (per Grade, directly above each assessment column) */}
                 <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
-                  <th
-                    colSpan={leadingColCount}
-                    className="px-3 py-1.5 text-right font-medium text-slate-500"
-                  >
-                    Batas Bawah · Kelas {selectedGrade} (klik 2x nilai untuk ubah)
-                  </th>
                   {cols.map((col) => {
                     const bounds = getGradeRegressionBounds(
                       config,
@@ -797,7 +1005,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           startEditBound(col.key, 'lowerBound', bounds.lowerBound)
                         }
                         title="Klik 2x untuk mengubah Batas Bawah"
-                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right font-mono font-semibold tabular-nums text-slate-700 transition-colors hover:bg-brand-50"
+                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right align-middle font-mono font-semibold tabular-nums text-slate-700 transition-colors hover:bg-brand-50"
                       >
                         {isEditing ? (
                           <input
@@ -826,12 +1034,6 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       </th>
                     );
                   })}
-                  <th
-                    colSpan={4}
-                    className="border-l border-slate-200/80 bg-[#F7F9FB] px-3 py-1.5 text-left font-normal text-slate-400"
-                  >
-                    Klik 2x judul UH untuk ubah nama kolom
-                  </th>
                 </tr>
 
                 {/* Row 3: Primary Column Titles (Kelas sits between NIS and Nama Murid) */}

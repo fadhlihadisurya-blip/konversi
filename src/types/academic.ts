@@ -1,8 +1,12 @@
 export type GradeLevel = 10 | 11 | 12;
 
+export type ClassGender = 'Putra' | 'Putri';
+
 export interface ClassRoom {
   id: string;
   name: string;
+  baseName?: string;
+  gender?: ClassGender;
   grade: GradeLevel;
   subject: string;
   kkm: number;
