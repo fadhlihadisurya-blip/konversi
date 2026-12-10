@@ -41,6 +41,7 @@ import {
   ClassRoom,
   GradeLevel,
   RegressionBounds,
+  RegressionGenderScope,
   RoundingMode,
   Student,
   TeacherSubjectRole,
@@ -327,6 +328,45 @@ function clampKkm(kkm: number): number {
   return Math.max(0, Math.min(100, kkm));
 }
 
+function sanitizeRegressionByGrade(
+  source: Partial<Record<GradeLevel, Record<string, RegressionBounds>>> | undefined,
+  fallback: Partial<Record<GradeLevel, Record<string, RegressionBounds>>> | undefined,
+  kkm: number
+): Record<'10' | '11' | '12', Record<string, RegressionBounds>> {
+  const result: Record<'10' | '11' | '12', Record<string, RegressionBounds>> = {
+    '10': {},
+    '11': {},
+    '12': {},
+  };
+
+  for (const g of GRADE_LEVELS) {
+    const gKey = String(g) as '10' | '11' | '12';
+    const reg = source?.[g] ?? fallback?.[g] ?? {};
+    for (const [colKey, bounds] of Object.entries(reg)) {
+      if (!ALLOWED_SCORE_KEYS.has(colKey) || colKey === 'NILAI_SEBELUMNYA') continue;
+      if (Object.keys(result[gKey]).length >= 20) break;
+      const def = getDefaultBoundsForColumn(colKey, kkm);
+      result[gKey][colKey] = {
+        enabled: typeof bounds?.enabled === 'boolean' ? bounds.enabled : def.enabled,
+        lowerBound:
+          typeof bounds?.lowerBound === 'number' && Number.isFinite(bounds.lowerBound)
+            ? Math.max(0, Math.min(100, bounds.lowerBound))
+            : def.lowerBound,
+        upperBound:
+          typeof bounds?.upperBound === 'number' && Number.isFinite(bounds.upperBound)
+            ? Math.max(0, Math.min(100, bounds.upperBound))
+            : def.upperBound,
+      };
+    }
+  }
+
+  return result;
+}
+
+function sanitizeScopeValue(val: unknown): RegressionGenderScope {
+  return val === 'Putra' || val === 'Putri' ? val : 'all';
+}
+
 function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
   const kkm = clampKkm(config.kkm);
   const uhCountByGrade: Record<'10' | '11' | '12', number> = {
@@ -336,14 +376,6 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
   };
 
   const uhTitlesByGrade: Record<'10' | '11' | '12', Record<string, string>> = {
-    '10': {},
-    '11': {},
-    '12': {},
-  };
-  const regressionByGrade: Record<
-    '10' | '11' | '12',
-    Record<string, RegressionBounds>
-  > = {
     '10': {},
     '11': {},
     '12': {},
@@ -358,25 +390,28 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
         uhTitlesByGrade[gKey][k] = clampString(titles[k], `UH ${i}`, 40);
       }
     }
-
-    const reg = config.regressionByGrade?.[g] ?? {};
-    for (const [colKey, bounds] of Object.entries(reg)) {
-      if (!ALLOWED_SCORE_KEYS.has(colKey) || colKey === 'NILAI_SEBELUMNYA') continue;
-      if (Object.keys(regressionByGrade[gKey]).length >= 20) break;
-      const def = getDefaultBoundsForColumn(colKey, kkm);
-      regressionByGrade[gKey][colKey] = {
-        enabled: typeof bounds?.enabled === 'boolean' ? bounds.enabled : def.enabled,
-        lowerBound:
-          typeof bounds?.lowerBound === 'number' && Number.isFinite(bounds.lowerBound)
-            ? Math.max(0, Math.min(100, bounds.lowerBound))
-            : def.lowerBound,
-        upperBound:
-          typeof bounds?.upperBound === 'number' && Number.isFinite(bounds.upperBound)
-            ? Math.max(0, Math.min(100, bounds.upperBound))
-            : def.upperBound,
-      };
-    }
   }
+
+  const regressionByGrade = sanitizeRegressionByGrade(
+    config.regressionByGrade,
+    INITIAL_CONFIG.regressionByGrade,
+    kkm
+  );
+  const regressionByGradePutra = sanitizeRegressionByGrade(
+    config.regressionByGradePutra,
+    config.regressionByGrade,
+    kkm
+  );
+  const regressionByGradePutri = sanitizeRegressionByGrade(
+    config.regressionByGradePutri,
+    config.regressionByGrade,
+    kkm
+  );
+  const regressionScopeByGrade: Record<'10' | '11' | '12', RegressionGenderScope> = {
+    '10': sanitizeScopeValue(config.regressionScopeByGrade?.[10]),
+    '11': sanitizeScopeValue(config.regressionScopeByGrade?.[11]),
+    '12': sanitizeScopeValue(config.regressionScopeByGrade?.[12]),
+  };
 
   const validRounding: RoundingMode =
     config.roundingMode === 'ROUND' ||
@@ -398,6 +433,9 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
     kkm,
     uhTitlesByGrade,
     regressionByGrade,
+    regressionScopeByGrade,
+    regressionByGradePutra,
+    regressionByGradePutri,
     roundingMode: validRounding,
     roundingDecimals:
       typeof config.roundingDecimals === 'number' &&
@@ -417,7 +455,25 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
     string,
     Record<string, RegressionBounds>
   >;
+  const rawScope = (data.regressionScopeByGrade ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const rawRegPutra = (data.regressionByGradePutra ?? {}) as Record<
+    string,
+    Record<string, RegressionBounds>
+  >;
+  const rawRegPutri = (data.regressionByGradePutri ?? {}) as Record<
+    string,
+    Record<string, RegressionBounds>
+  >;
   const roundingMode = data.roundingMode;
+
+  const baseReg: Record<GradeLevel, Record<string, RegressionBounds>> = {
+    10: rawReg['10'] ?? INITIAL_CONFIG.regressionByGrade[10],
+    11: rawReg['11'] ?? INITIAL_CONFIG.regressionByGrade[11],
+    12: rawReg['12'] ?? INITIAL_CONFIG.regressionByGrade[12],
+  };
 
   return {
     uhCountByGrade: {
@@ -437,10 +493,21 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
       11: rawTitles['11'] ?? INITIAL_CONFIG.uhTitlesByGrade[11],
       12: rawTitles['12'] ?? INITIAL_CONFIG.uhTitlesByGrade[12],
     },
-    regressionByGrade: {
-      10: rawReg['10'] ?? INITIAL_CONFIG.regressionByGrade[10],
-      11: rawReg['11'] ?? INITIAL_CONFIG.regressionByGrade[11],
-      12: rawReg['12'] ?? INITIAL_CONFIG.regressionByGrade[12],
+    regressionByGrade: baseReg,
+    regressionScopeByGrade: {
+      10: sanitizeScopeValue(rawScope['10']),
+      11: sanitizeScopeValue(rawScope['11']),
+      12: sanitizeScopeValue(rawScope['12']),
+    },
+    regressionByGradePutra: {
+      10: rawRegPutra['10'] ?? baseReg[10],
+      11: rawRegPutra['11'] ?? baseReg[11],
+      12: rawRegPutra['12'] ?? baseReg[12],
+    },
+    regressionByGradePutri: {
+      10: rawRegPutri['10'] ?? baseReg[10],
+      11: rawRegPutri['11'] ?? baseReg[11],
+      12: rawRegPutri['12'] ?? baseReg[12],
     },
     roundingMode:
       roundingMode === 'ROUND' ||
@@ -1285,6 +1352,9 @@ export async function saveConfigDoc(
       kkm: payload.kkm,
       uhTitlesByGrade: payload.uhTitlesByGrade,
       regressionByGrade: payload.regressionByGrade,
+      regressionScopeByGrade: payload.regressionScopeByGrade,
+      regressionByGradePutra: payload.regressionByGradePutra,
+      regressionByGradePutri: payload.regressionByGradePutri,
       roundingMode: payload.roundingMode,
       roundingDecimals: payload.roundingDecimals,
       updatedAt: serverTimestamp(),

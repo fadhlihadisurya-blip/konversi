@@ -27,6 +27,8 @@ export interface RegressionBounds {
   upperBound: number;
 }
 
+export type RegressionGenderScope = 'all' | 'Putra' | 'Putri';
+
 export type RoundingMode = 'none' | 'ROUND' | 'ROUNDUP' | 'ROUNDDOWN';
 
 export interface AssessmentConfig {
@@ -37,6 +39,9 @@ export interface AssessmentConfig {
   kkm: number;
   uhTitlesByGrade: Record<GradeLevel, Record<string, string>>;
   regressionByGrade: Record<GradeLevel, Record<string, RegressionBounds>>;
+  regressionScopeByGrade?: Record<GradeLevel, RegressionGenderScope>;
+  regressionByGradePutra?: Record<GradeLevel, Record<string, RegressionBounds>>;
+  regressionByGradePutri?: Record<GradeLevel, Record<string, RegressionBounds>>;
   roundingMode?: RoundingMode;
   roundingDecimals?: number;
 }
@@ -63,6 +68,38 @@ export interface ColumnRecommendation {
   recommendedLower: number;
   recommendedUpper: number;
   reason: string;
+}
+
+export interface OptimalBoundsColumnResult {
+  colKey: string;
+  shortLabel: string;
+  label: string;
+  stats: ColumnStats;
+  enabled: boolean;
+  currentLower: number;
+  currentUpper: number;
+  recommendedLower: number;
+  recommendedUpper: number;
+  usedInFormula: boolean;
+}
+
+export interface OptimalBoundsSummaryStats {
+  evaluatedCount: number;
+  avgSelisih: number | null;
+  meanAbsSelisih: number | null;
+  minSelisih: number | null;
+  maxSelisih: number | null;
+  violationCount: number;
+}
+
+export interface OptimalRegressionResult {
+  grade: GradeLevel;
+  scope: RegressionGenderScope;
+  columns: OptimalBoundsColumnResult[];
+  currentSummary: OptimalBoundsSummaryStats;
+  recommendedSummary: OptimalBoundsSummaryStats;
+  usedFallback: boolean;
+  note: string;
 }
 
 export interface ComputedStudentRow {

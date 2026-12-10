@@ -101,6 +101,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidRegressionScopeMap(scopeMap) {
+      return scopeMap is map
+        && scopeMap.keys().hasAll(['10', '11', '12'])
+        && scopeMap.keys().hasOnly(['10', '11', '12'])
+        && scopeMap['10'] in ['all', 'Putra', 'Putri']
+        && scopeMap['11'] in ['all', 'Putra', 'Putri']
+        && scopeMap['12'] in ['all', 'Putra', 'Putri'];
+    }
+
+    function isValidRegressionByGradeMap(regMap) {
+      return regMap is map
+        && regMap.keys().hasAll(['10', '11', '12'])
+        && regMap.keys().hasOnly(['10', '11', '12'])
+        && regMap['10'] is map && regMap['10'].size() <= 20
+        && regMap['11'] is map && regMap['11'].size() <= 20
+        && regMap['12'] is map && regMap['12'].size() <= 20;
+    }
+
     function isValidAssessmentConfig(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
@@ -109,7 +127,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
-          'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
+          'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
+          'regressionByGradePutra', 'regressionByGradePutri',
+          'roundingMode', 'roundingDecimals',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
@@ -135,12 +155,10 @@ service cloud.firestore {
         && data.uhTitlesByGrade['10'] is map && data.uhTitlesByGrade['10'].size() <= 15
         && data.uhTitlesByGrade['11'] is map && data.uhTitlesByGrade['11'].size() <= 15
         && data.uhTitlesByGrade['12'] is map && data.uhTitlesByGrade['12'].size() <= 15
-        && data.regressionByGrade is map
-        && data.regressionByGrade.keys().hasAll(['10', '11', '12'])
-        && data.regressionByGrade.keys().hasOnly(['10', '11', '12'])
-        && data.regressionByGrade['10'] is map && data.regressionByGrade['10'].size() <= 20
-        && data.regressionByGrade['11'] is map && data.regressionByGrade['11'].size() <= 20
-        && data.regressionByGrade['12'] is map && data.regressionByGrade['12'].size() <= 20
+        && isValidRegressionByGradeMap(data.regressionByGrade)
+        && (!('regressionScopeByGrade' in data) || isValidRegressionScopeMap(data.regressionScopeByGrade))
+        && (!('regressionByGradePutra' in data) || isValidRegressionByGradeMap(data.regressionByGradePutra))
+        && (!('regressionByGradePutri' in data) || isValidRegressionByGradeMap(data.regressionByGradePutri))
         && data.roundingMode is string
         && data.roundingMode.size() <= 16
         && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
@@ -341,8 +359,9 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId))
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
-            'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
-            'updatedAt'
+            'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
+            'regressionByGradePutra', 'regressionByGradePutri',
+            'roundingMode', 'roundingDecimals', 'updatedAt'
           ]);
         allow delete: if false;
       }

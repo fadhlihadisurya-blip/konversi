@@ -6,6 +6,7 @@ import {
   Download,
   FileSpreadsheet,
   IdCard,
+  Lightbulb,
   Plus,
   School,
   Search,
@@ -20,15 +21,20 @@ import {
   ClassRoom,
   ComputedStudentRow,
   GradeLevel,
+  RegressionBounds,
+  RegressionGenderScope,
   Student,
 } from '../types/academic';
 import {
   computeColumnStats,
+  computeOptimalRegressionBounds,
   computeStudentRows,
   formatScore,
   getAssessmentColumns,
   getClassGender,
+  getEffectiveStudentRegressionBounds,
   getGradeRegressionBounds,
+  getGradeRegressionScope,
   GRADE_LEVELS,
 } from '../utils/gradeMath';
 import { exportGradesToExcel } from '../utils/excelIO';
@@ -81,16 +87,22 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     label: string;
   } | null>(null);
 
+  const activeScope = getGradeRegressionScope(config, selectedGrade);
+  const [showRecommendModal, setShowRecommendModal] = useState(false);
+  const [recommendScope, setRecommendScope] =
+    useState<RegressionGenderScope>(activeScope);
+
   useEffect(() => {
-    if (!pendingDeleteUh) return;
+    if (!pendingDeleteUh && !showRecommendModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setPendingDeleteUh(null);
+        if (pendingDeleteUh) setPendingDeleteUh(null);
+        if (showRecommendModal) setShowRecommendModal(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeleteUh]);
+  }, [pendingDeleteUh, showRecommendModal]);
 
   // Double-click inline editing state for UH column titles
   const [editingUhKey, setEditingUhKey] = useState<string | null>(null);
@@ -102,6 +114,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     field: 'upperBound' | 'lowerBound';
   } | null>(null);
   const [editingBoundValue, setEditingBoundValue] = useState('');
+
+  const classMap = useMemo(
+    () => new Map(classes.map((c) => [c.id, c])),
+    [classes]
+  );
 
   const cols = useMemo(
     () => getAssessmentColumns(config, selectedGrade),
@@ -374,30 +391,228 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     setEditingBoundValue(String(currentVal));
   };
 
+  const handleChangeRegressionScope = (nextScope: RegressionGenderScope) => {
+    setEditingBound(null);
+    onUpdateConfig((prev) => {
+      const unifiedGradeMap = { ...(prev.regressionByGrade?.[selectedGrade] ?? {}) };
+      const putraGradeMap = {
+        ...(prev.regressionByGradePutra?.[selectedGrade] ?? unifiedGradeMap),
+      };
+      const putriGradeMap = {
+        ...(prev.regressionByGradePutri?.[selectedGrade] ?? unifiedGradeMap),
+      };
+      const baseScopeMap = prev.regressionScopeByGrade ?? {
+        10: 'all' as const,
+        11: 'all' as const,
+        12: 'all' as const,
+      };
+
+      if (nextScope === 'all') {
+        return {
+          ...prev,
+          regressionScopeByGrade: {
+            ...baseScopeMap,
+            [selectedGrade]: 'all',
+          },
+          regressionByGrade: {
+            ...prev.regressionByGrade,
+            [selectedGrade]: { ...unifiedGradeMap },
+          },
+          regressionByGradePutra: {
+            ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+            [selectedGrade]: { ...unifiedGradeMap },
+          },
+          regressionByGradePutri: {
+            ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+            [selectedGrade]: { ...unifiedGradeMap },
+          },
+        };
+      }
+
+      return {
+        ...prev,
+        regressionScopeByGrade: {
+          ...baseScopeMap,
+          [selectedGrade]: nextScope,
+        },
+        regressionByGradePutra: {
+          ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+          [selectedGrade]: putraGradeMap,
+        },
+        regressionByGradePutri: {
+          ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+          [selectedGrade]: putriGradeMap,
+        },
+      };
+    });
+  };
+
   const commitBound = (colKey: string, field: 'upperBound' | 'lowerBound') => {
     const parsed = Number(editingBoundValue.replace(',', '.'));
     if (Number.isFinite(parsed)) {
       const clamped = Math.max(0, Math.min(100, Math.round(parsed * 10) / 10));
       onUpdateConfig((prev) => {
-        const currentGradeMap = prev.regressionByGrade?.[selectedGrade] ?? {};
-        const currentBounds = getGradeRegressionBounds(prev, selectedGrade, colKey);
+        const scope = getGradeRegressionScope(prev, selectedGrade);
+        const currentBounds = getGradeRegressionBounds(
+          prev,
+          selectedGrade,
+          colKey,
+          scope
+        );
+        const updatedBounds: RegressionBounds = {
+          ...currentBounds,
+          enabled: true,
+          [field]: clamped,
+        };
+
+        if (scope === 'Putra') {
+          const currentPutra = {
+            ...(prev.regressionByGradePutra?.[selectedGrade] ??
+              prev.regressionByGrade?.[selectedGrade] ??
+              {}),
+          };
+          return {
+            ...prev,
+            regressionByGradePutra: {
+              ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+              [selectedGrade]: {
+                ...currentPutra,
+                [colKey]: updatedBounds,
+              },
+            },
+          };
+        }
+
+        if (scope === 'Putri') {
+          const currentPutri = {
+            ...(prev.regressionByGradePutri?.[selectedGrade] ??
+              prev.regressionByGrade?.[selectedGrade] ??
+              {}),
+          };
+          return {
+            ...prev,
+            regressionByGradePutri: {
+              ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+              [selectedGrade]: {
+                ...currentPutri,
+                [colKey]: updatedBounds,
+              },
+            },
+          };
+        }
+
+        const syncedGradeMap: Record<string, RegressionBounds> = {
+          ...(prev.regressionByGrade?.[selectedGrade] ?? {}),
+          [colKey]: updatedBounds,
+        };
         return {
           ...prev,
           regressionByGrade: {
             ...prev.regressionByGrade,
-            [selectedGrade]: {
-              ...currentGradeMap,
-              [colKey]: {
-                ...currentBounds,
-                enabled: true,
-                [field]: clamped,
-              },
-            },
+            [selectedGrade]: syncedGradeMap,
+          },
+          regressionByGradePutra: {
+            ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+            [selectedGrade]: { ...syncedGradeMap },
+          },
+          regressionByGradePutri: {
+            ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+            [selectedGrade]: { ...syncedGradeMap },
           },
         };
       });
     }
     setEditingBound(null);
+  };
+
+  const optimizationResult = useMemo(() => {
+    if (!showRecommendModal) return null;
+    return computeOptimalRegressionBounds(
+      selectedGrade,
+      recommendScope,
+      classes,
+      students,
+      config
+    );
+  }, [showRecommendModal, selectedGrade, recommendScope, classes, students, config]);
+
+  const handleApplyRecommendation = () => {
+    if (!optimizationResult) return;
+    onUpdateConfig((prev) => {
+      const targetScope = optimizationResult.scope;
+      const baseScopeMap = prev.regressionScopeByGrade ?? {
+        10: 'all' as const,
+        11: 'all' as const,
+        12: 'all' as const,
+      };
+      const baseGradeMap = {
+        ...(targetScope === 'Putra'
+          ? prev.regressionByGradePutra?.[selectedGrade] ??
+            prev.regressionByGrade?.[selectedGrade]
+          : targetScope === 'Putri'
+          ? prev.regressionByGradePutri?.[selectedGrade] ??
+            prev.regressionByGrade?.[selectedGrade]
+          : prev.regressionByGrade?.[selectedGrade]),
+      };
+
+      for (const colRec of optimizationResult.columns) {
+        if (!colRec.enabled) continue;
+        baseGradeMap[colRec.colKey] = {
+          enabled: true,
+          lowerBound: colRec.recommendedLower,
+          upperBound: colRec.recommendedUpper,
+        };
+      }
+
+      if (targetScope === 'Putra') {
+        return {
+          ...prev,
+          regressionScopeByGrade: {
+            ...baseScopeMap,
+            [selectedGrade]: 'Putra',
+          },
+          regressionByGradePutra: {
+            ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+            [selectedGrade]: baseGradeMap,
+          },
+        };
+      }
+
+      if (targetScope === 'Putri') {
+        return {
+          ...prev,
+          regressionScopeByGrade: {
+            ...baseScopeMap,
+            [selectedGrade]: 'Putri',
+          },
+          regressionByGradePutri: {
+            ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+            [selectedGrade]: baseGradeMap,
+          },
+        };
+      }
+
+      return {
+        ...prev,
+        regressionScopeByGrade: {
+          ...baseScopeMap,
+          [selectedGrade]: 'all',
+        },
+        regressionByGrade: {
+          ...prev.regressionByGrade,
+          [selectedGrade]: { ...baseGradeMap },
+        },
+        regressionByGradePutra: {
+          ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+          [selectedGrade]: { ...baseGradeMap },
+        },
+        regressionByGradePutri: {
+          ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+          [selectedGrade]: { ...baseGradeMap },
+        },
+      };
+    });
+    setShowRecommendModal(false);
   };
 
   // Calculate dynamic colSpan for the leading label in the Batas Atas / Batas Bawah header rows
@@ -514,6 +729,19 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
 
           {/* Grouped Compact Icon Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setRecommendScope(activeScope);
+                setShowRecommendModal(true);
+              }}
+              title="Rekomendasi Batas Atas & Bawah Terbaik"
+              aria-label="Rekomendasi Batas Atas & Bawah Terbaik"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200 bg-amber-50/75 text-amber-600 transition-colors hover:border-amber-300 hover:bg-amber-100/80 hover:text-amber-700 shrink-0"
+            >
+              <Lightbulb className="h-4 w-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => setShowNisColumn((v) => !v)}
@@ -812,11 +1040,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
           <div className="overflow-x-auto">
             <table className="w-auto border-collapse text-left text-sm">
               <thead>
-                {/* Row 1 & 2: Asli (Putra/Putri Average/MIN/MAX) + Batas Atas & Batas Bawah per Grade */}
+                {/* Row 1, 2 & 3: Asli (Putra/Putri Average/MIN/MAX) + Radio Semua/Putra/Putri + Batas Atas & Batas Bawah + RAPORT */}
                 <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
                   <th
                     colSpan={leadingColCount}
-                    rowSpan={2}
+                    rowSpan={3}
                     className="border-b border-slate-200/80 bg-[#F7F9FB] p-0 align-stretch font-normal"
                   >
                     <table className="h-full w-full border-collapse text-[11px]">
@@ -876,55 +1104,49 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       </tbody>
                     </table>
                   </th>
-                  {cols.map((col) => {
-                    const bounds = getGradeRegressionBounds(
-                      config,
-                      selectedGrade,
-                      col.key
-                    );
-                    const isEditing =
-                      editingBound?.colKey === col.key &&
-                      editingBound?.field === 'upperBound';
-
-                    return (
-                      <th
-                        key={`upper-${col.key}`}
-                        onDoubleClick={() =>
-                          startEditBound(col.key, 'upperBound', bounds.upperBound)
-                        }
-                        title="Klik 2x untuk mengubah Batas Atas"
-                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right align-middle font-mono font-semibold tabular-nums text-brand-700 transition-colors hover:bg-brand-50"
-                      >
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step="0.5"
-                            autoFocus
-                            value={editingBoundValue}
-                            onChange={(e) => setEditingBoundValue(e.target.value)}
-                            onBlur={() => commitBound(col.key, 'upperBound')}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                commitBound(col.key, 'upperBound');
-                              } else if (e.key === 'Escape') {
-                                setEditingBound(null);
-                              }
-                            }}
-                            className="no-spinner w-full rounded border border-brand-700 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
-                          />
-                        ) : (
-                          <span className={bounds.enabled ? '' : 'text-slate-400 line-through'}>
-                            {bounds.upperBound}
-                          </span>
-                        )}
-                      </th>
-                    );
-                  })}
+                  <th
+                    colSpan={Math.max(1, cols.length)}
+                    className="border-b border-l border-slate-200/80 bg-[#F7F9FB] px-2.5 py-1.5 text-center font-normal"
+                  >
+                    <div
+                      className="flex flex-wrap items-center justify-center gap-3 text-[11px] font-medium text-slate-700"
+                      role="radiogroup"
+                      aria-label={`Pilih target batas atas dan bawah Kelas ${selectedGrade}`}
+                    >
+                      {(
+                        [
+                          { value: 'all', label: 'Semua' },
+                          { value: 'Putra', label: 'Putra' },
+                          { value: 'Putri', label: 'Putri' },
+                        ] as const
+                      ).map((opt) => {
+                        const checked = activeScope === opt.value;
+                        return (
+                          <label
+                            key={opt.value}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 transition-colors select-none ${
+                              checked
+                                ? 'bg-brand-50 font-semibold text-brand-800'
+                                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`regression-scope-${selectedGrade}`}
+                              value={opt.value}
+                              checked={checked}
+                              onChange={() => handleChangeRegressionScope(opt.value)}
+                              className="h-3 w-3 accent-[#244673]"
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </th>
                   <th
                     colSpan={4}
-                    rowSpan={2}
+                    rowSpan={3}
                     className="border-b border-l border-slate-200/80 bg-[#F7F9FB] p-0 align-stretch font-normal"
                   >
                     <table className="h-full w-full border-collapse text-[11px]">
@@ -986,13 +1208,65 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   </th>
                 </tr>
 
-                {/* Row 2: Batas Bawah (per Grade, directly above each assessment column) */}
+                {/* Row 2: Batas Atas */}
                 <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
                   {cols.map((col) => {
                     const bounds = getGradeRegressionBounds(
                       config,
                       selectedGrade,
-                      col.key
+                      col.key,
+                      activeScope
+                    );
+                    const isEditing =
+                      editingBound?.colKey === col.key &&
+                      editingBound?.field === 'upperBound';
+
+                    return (
+                      <th
+                        key={`upper-${col.key}`}
+                        onDoubleClick={() =>
+                          startEditBound(col.key, 'upperBound', bounds.upperBound)
+                        }
+                        title={`Klik 2x untuk mengubah Batas Atas (${activeScope === 'all' ? 'Semua' : activeScope})`}
+                        className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right align-middle font-mono font-semibold tabular-nums text-brand-700 transition-colors hover:bg-brand-50"
+                      >
+                        {isEditing ? (
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step="0.5"
+                            autoFocus
+                            value={editingBoundValue}
+                            onChange={(e) => setEditingBoundValue(e.target.value)}
+                            onBlur={() => commitBound(col.key, 'upperBound')}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                commitBound(col.key, 'upperBound');
+                              } else if (e.key === 'Escape') {
+                                setEditingBound(null);
+                              }
+                            }}
+                            className="no-spinner w-full rounded border border-brand-700 bg-white px-1.5 py-0.5 text-right font-mono text-xs text-slate-900 outline-none"
+                          />
+                        ) : (
+                          <span className={bounds.enabled ? '' : 'text-slate-400 line-through'}>
+                            {bounds.upperBound}
+                          </span>
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+
+                {/* Row 3: Batas Bawah (per Grade & Scope, directly above each assessment column) */}
+                <tr className="border-b border-slate-200/80 bg-[#F7F9FB] text-[11px] text-slate-600">
+                  {cols.map((col) => {
+                    const bounds = getGradeRegressionBounds(
+                      config,
+                      selectedGrade,
+                      col.key,
+                      activeScope
                     );
                     const isEditing =
                       editingBound?.colKey === col.key &&
@@ -1004,7 +1278,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         onDoubleClick={() =>
                           startEditBound(col.key, 'lowerBound', bounds.lowerBound)
                         }
-                        title="Klik 2x untuk mengubah Batas Bawah"
+                        title={`Klik 2x untuk mengubah Batas Bawah (${activeScope === 'all' ? 'Semua' : activeScope})`}
                         className="cursor-pointer border-l border-slate-200/70 px-2.5 py-1.5 text-right align-middle font-mono font-semibold tabular-nums text-slate-700 transition-colors hover:bg-brand-50"
                       >
                         {isEditing ? (
@@ -1185,10 +1459,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       {cols.map((col) => {
                         const rawVal = row.rawScores[col.key];
                         const convVal = row.convertedScores[col.key];
-                        const bounds = getGradeRegressionBounds(
+                        const bounds = getEffectiveStudentRegressionBounds(
                           config,
                           row.grade,
-                          col.key
+                          col.key,
+                          classMap.get(row.student.classId)
                         );
 
                         return (
@@ -1488,6 +1763,237 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                 className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 whitespace-nowrap shrink-0"
               >
                 Ya, Hapus
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRecommendModal && optimizationResult && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="recommend-bounds-title"
+          onClick={() => setShowRecommendModal(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                  <Lightbulb className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2
+                    id="recommend-bounds-title"
+                    className="text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    Rekomendasi Batas Atas &amp; Bawah Terbaik · Kelas {selectedGrade}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Mencari batas tiap kolom agar selisih raport paling mendekati 0 dengan batas turun maksimal -2.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRecommendModal(false)}
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup rekomendasi"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-6 py-5">
+              {/* Target scope switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-[#F7F9FB] px-4 py-2.5">
+                <span className="text-xs font-medium text-slate-600">
+                  Target Optimasi:
+                </span>
+                <div
+                  className="flex items-center gap-3"
+                  role="radiogroup"
+                  aria-label="Target scope rekomendasi"
+                >
+                  {(
+                    [
+                      { value: 'all', label: 'Semua (Putra & Putri disamakan)' },
+                      { value: 'Putra', label: 'Putra saja' },
+                      { value: 'Putri', label: 'Putri saja' },
+                    ] as const
+                  ).map((opt) => (
+                    <label
+                      key={opt.value}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors select-none ${
+                        recommendScope === opt.value
+                          ? 'bg-white text-brand-800 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="recommend-scope-modal"
+                        value={opt.value}
+                        checked={recommendScope === opt.value}
+                        onChange={() => setRecommendScope(opt.value)}
+                        className="h-3.5 w-3.5 accent-[#244673]"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Before / After Projection Summary */}
+              {!optimizationResult.usedFallback && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Rata-rata |Selisih| ke 0
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-xs text-slate-400 line-through">
+                        {optimizationResult.currentSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
+                      </span>
+                      <span className="text-base font-bold text-brand-700">
+                        {optimizationResult.recommendedSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Rata-rata selisih:{' '}
+                      {optimizationResult.recommendedSummary.avgSelisih !== null
+                        ? `${optimizationResult.recommendedSummary.avgSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.avgSelisih.toFixed(2)}`
+                        : '—'}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Selisih Terendah
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-xs text-slate-400 line-through">
+                        {optimizationResult.currentSummary.minSelisih !== null
+                          ? optimizationResult.currentSummary.minSelisih.toFixed(1)
+                          : '—'}
+                      </span>
+                      <span
+                        className={`text-base font-bold ${
+                          (optimizationResult.recommendedSummary.minSelisih ?? 0) >= -2
+                            ? 'text-emerald-700'
+                            : 'text-red-600'
+                        }`}
+                      >
+                        {optimizationResult.recommendedSummary.minSelisih !== null
+                          ? `${optimizationResult.recommendedSummary.minSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.minSelisih.toFixed(1)}`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Batas aman minimal: -2.0
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-500">
+                      Murid Turun &lt; -2
+                    </div>
+                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                      <span className="text-xs text-slate-400 line-through">
+                        {optimizationResult.currentSummary.violationCount}
+                      </span>
+                      <span
+                        className={`text-base font-bold ${
+                          optimizationResult.recommendedSummary.violationCount === 0
+                            ? 'text-emerald-700'
+                            : 'text-red-600'
+                        }`}
+                      >
+                        {optimizationResult.recommendedSummary.violationCount} murid
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      Dari {optimizationResult.recommendedSummary.evaluatedCount} murid terevaluasi
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <p className="rounded-lg border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-slate-600">
+                {optimizationResult.note}
+              </p>
+
+              {/* Per-column recommended bounds table */}
+              <div className="overflow-hidden rounded-xl border border-slate-200/90">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-[#F1F4F8] text-[11px] font-semibold text-slate-700">
+                      <th className="px-3.5 py-2.5">Kolom</th>
+                      <th className="px-3.5 py-2.5 text-right">Asli (Min–Maks)</th>
+                      <th className="px-3.5 py-2.5 text-right">Batas Saat Ini</th>
+                      <th className="bg-brand-50/70 px-3.5 py-2.5 text-right text-brand-900">
+                        Rekomendasi Bawah
+                      </th>
+                      <th className="bg-brand-50/70 px-3.5 py-2.5 text-right text-brand-900">
+                        Rekomendasi Atas
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {optimizationResult.columns.map((colRec) => (
+                      <tr key={colRec.colKey} className="hover:bg-[#F7FAFD]">
+                        <td className="px-3.5 py-2.5 font-medium text-slate-900">
+                          <div>{colRec.shortLabel}</div>
+                          {!colRec.enabled && (
+                            <span className="text-[10px] text-slate-400">
+                              Regresi nonaktif
+                            </span>
+                          )}
+                          {colRec.enabled && !colRec.usedInFormula && !optimizationResult.usedFallback && (
+                            <span className="text-[10px] text-slate-400">
+                              Tidak dipakai formula
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-500">
+                          {colRec.stats.count > 0
+                            ? `${formatScore(colRec.stats.min, 1)}–${formatScore(colRec.stats.max, 1)}`
+                            : '—'}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-slate-500">
+                          {colRec.currentLower} – {colRec.currentUpper}
+                        </td>
+                        <td className="bg-brand-50/35 px-3.5 py-2.5 text-right font-mono font-semibold tabular-nums text-slate-800">
+                          {colRec.recommendedLower}
+                        </td>
+                        <td className="bg-brand-50/35 px-3.5 py-2.5 text-right font-mono font-semibold tabular-nums text-brand-700">
+                          {colRec.recommendedUpper}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 border-t border-slate-200/80 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setShowRecommendModal(false)}
+                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyRecommendation}
+                className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
+              >
+                Terapkan Rekomendasi
               </button>
             </div>
           </div>

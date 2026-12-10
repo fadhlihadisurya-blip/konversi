@@ -354,6 +354,30 @@ export default function App() {
       12: { ...(next.regressionByGrade?.[12] ?? {}) },
     };
 
+    const nextRegressionByGradePutra: Record<
+      GradeLevel,
+      Record<string, RegressionBounds>
+    > = {
+      10: { ...(next.regressionByGradePutra?.[10] ?? nextRegressionByGrade[10]) },
+      11: { ...(next.regressionByGradePutra?.[11] ?? nextRegressionByGrade[11]) },
+      12: { ...(next.regressionByGradePutra?.[12] ?? nextRegressionByGrade[12]) },
+    };
+
+    const nextRegressionByGradePutri: Record<
+      GradeLevel,
+      Record<string, RegressionBounds>
+    > = {
+      10: { ...(next.regressionByGradePutri?.[10] ?? nextRegressionByGrade[10]) },
+      11: { ...(next.regressionByGradePutri?.[11] ?? nextRegressionByGrade[11]) },
+      12: { ...(next.regressionByGradePutri?.[12] ?? nextRegressionByGrade[12]) },
+    };
+
+    const nextRegressionScopeByGrade = {
+      10: next.regressionScopeByGrade?.[10] ?? ('all' as const),
+      11: next.regressionScopeByGrade?.[11] ?? ('all' as const),
+      12: next.regressionScopeByGrade?.[12] ?? ('all' as const),
+    };
+
     const nextUhTitlesByGrade: Record<GradeLevel, Record<string, string>> = {
       10: { ...(next.uhTitlesByGrade?.[10] ?? {}) },
       11: { ...(next.uhTitlesByGrade?.[11] ?? {}) },
@@ -368,6 +392,16 @@ export default function App() {
             col.key,
             next.kkm
           );
+        }
+        if (!nextRegressionByGradePutra[grade][col.key]) {
+          nextRegressionByGradePutra[grade][col.key] = {
+            ...nextRegressionByGrade[grade][col.key],
+          };
+        }
+        if (!nextRegressionByGradePutri[grade][col.key]) {
+          nextRegressionByGradePutri[grade][col.key] = {
+            ...nextRegressionByGrade[grade][col.key],
+          };
         }
       }
       const gradeUhCount = next.uhCountByGrade?.[grade] ?? 0;
@@ -392,6 +426,9 @@ export default function App() {
       ...next,
       uhTitlesByGrade: nextUhTitlesByGrade,
       regressionByGrade: nextRegressionByGrade,
+      regressionScopeByGrade: nextRegressionScopeByGrade,
+      regressionByGradePutra: nextRegressionByGradePutra,
+      regressionByGradePutri: nextRegressionByGradePutri,
       formula: resolvedFormula,
     };
   };
@@ -578,17 +615,26 @@ export default function App() {
           oldTitle && oldTitle !== `UH ${i + 1}` ? oldTitle : `UH ${i}`;
       }
 
-      const prevReg = { ...(prev.regressionByGrade?.[grade] ?? {}) };
-      const nextReg: Record<string, RegressionBounds> = { ...prevReg };
-      for (let i = deletedIdx; i < prevCount; i++) {
-        const nextBounds = prevReg[`UH${i + 1}`];
-        if (nextBounds) {
-          nextReg[`UH${i}`] = nextBounds;
-        } else {
-          delete nextReg[`UH${i}`];
+      const shiftRegMap = (
+        mapByGrade: Record<GradeLevel, Record<string, RegressionBounds>> | undefined
+      ): Record<string, RegressionBounds> => {
+        const prevReg = { ...(mapByGrade?.[grade] ?? {}) };
+        const nextReg: Record<string, RegressionBounds> = { ...prevReg };
+        for (let i = deletedIdx; i < prevCount; i++) {
+          const nextBounds = prevReg[`UH${i + 1}`];
+          if (nextBounds) {
+            nextReg[`UH${i}`] = nextBounds;
+          } else {
+            delete nextReg[`UH${i}`];
+          }
         }
-      }
-      delete nextReg[`UH${prevCount}`];
+        delete nextReg[`UH${prevCount}`];
+        return nextReg;
+      };
+
+      const nextReg = shiftRegMap(prev.regressionByGrade);
+      const nextRegPutra = shiftRegMap(prev.regressionByGradePutra);
+      const nextRegPutri = shiftRegMap(prev.regressionByGradePutri);
 
       return {
         ...prev,
@@ -603,6 +649,14 @@ export default function App() {
         regressionByGrade: {
           ...prev.regressionByGrade,
           [grade]: nextReg,
+        },
+        regressionByGradePutra: {
+          ...(prev.regressionByGradePutra ?? prev.regressionByGrade),
+          [grade]: nextRegPutra,
+        },
+        regressionByGradePutri: {
+          ...(prev.regressionByGradePutri ?? prev.regressionByGrade),
+          [grade]: nextRegPutri,
         },
       };
     });

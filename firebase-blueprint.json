@@ -152,6 +152,18 @@
           "type": "object",
           "description": "Map of grade keys ('10', '11', '12') to linear regression bounds maps."
         },
+        "regressionScopeByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to active regression gender scope ('all', 'Putra', or 'Putri')."
+        },
+        "regressionByGradePutra": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to linear regression bounds maps for Putra classes."
+        },
+        "regressionByGradePutri": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to linear regression bounds maps for Putri classes."
+        },
         "roundingMode": {
           "type": "string",
           "enum": ["none", "ROUND", "ROUNDUP", "ROUNDDOWN"],

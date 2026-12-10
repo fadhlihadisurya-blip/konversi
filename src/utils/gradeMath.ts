@@ -7,7 +7,11 @@ import {
   ColumnStats,
   ComputedStudentRow,
   GradeLevel,
+  OptimalBoundsColumnResult,
+  OptimalBoundsSummaryStats,
+  OptimalRegressionResult,
   RegressionBounds,
+  RegressionGenderScope,
   RoundingMode,
   Student,
 } from '../types/academic';
@@ -124,15 +128,52 @@ export function getDefaultBoundsForColumn(colKey: string, kkm: number): Regressi
   };
 }
 
+export function getGradeRegressionScope(
+  config: AssessmentConfig,
+  grade: GradeLevel
+): RegressionGenderScope {
+  const scope = config.regressionScopeByGrade?.[grade];
+  return scope === 'Putra' || scope === 'Putri' ? scope : 'all';
+}
+
 export function getGradeRegressionBounds(
   config: AssessmentConfig,
   grade: GradeLevel,
-  colKey: string
+  colKey: string,
+  scopeOrGender?: RegressionGenderScope | ClassGender | null
 ): RegressionBounds {
+  if (scopeOrGender === 'Putra') {
+    return (
+      config.regressionByGradePutra?.[grade]?.[colKey] ??
+      config.regressionByGrade?.[grade]?.[colKey] ??
+      getDefaultBoundsForColumn(colKey, config.kkm)
+    );
+  }
+  if (scopeOrGender === 'Putri') {
+    return (
+      config.regressionByGradePutri?.[grade]?.[colKey] ??
+      config.regressionByGrade?.[grade]?.[colKey] ??
+      getDefaultBoundsForColumn(colKey, config.kkm)
+    );
+  }
   return (
     config.regressionByGrade?.[grade]?.[colKey] ??
     getDefaultBoundsForColumn(colKey, config.kkm)
   );
+}
+
+export function getEffectiveStudentRegressionBounds(
+  config: AssessmentConfig,
+  grade: GradeLevel,
+  colKey: string,
+  cls: ClassRoom | undefined
+): RegressionBounds {
+  const activeScope = getGradeRegressionScope(config, grade);
+  if (activeScope === 'all') {
+    return getGradeRegressionBounds(config, grade, colKey, 'all');
+  }
+  const classGender = cls ? getClassGender(cls) : null;
+  return getGradeRegressionBounds(config, grade, colKey, classGender);
 }
 
 export function computeColumnStats(students: Student[], colKey: string): ColumnStats {
@@ -678,7 +719,12 @@ export function computeStudentRows(
     for (const col of gradeCols) {
       const raw = student.scores[col.key] ?? null;
       rawScores[col.key] = raw;
-      const bounds = getGradeRegressionBounds(config, grade, col.key);
+      const bounds = getEffectiveStudentRegressionBounds(
+        config,
+        grade,
+        col.key,
+        cls
+      );
       convertedScores[col.key] = convertScoreLinear(
         raw,
         statsByGradeAndCol[grade][col.key],
@@ -754,4 +800,559 @@ export function findDuplicateStudent(
   }
 
   return { isDuplicate: false, reason: null };
+}
+
+type AstNode =
+  | { kind: 'num'; value: number }
+  | { kind: 'ident'; name: string }
+  | { kind: 'unary'; sign: 1 | -1; child: AstNode }
+  | { kind: 'bin'; op: '+' | '-' | '*' | '/'; left: AstNode; right: AstNode }
+  | { kind: 'round'; fn: RoundingMode; target: AstNode; digits: AstNode | null };
+
+function compileFormulaAst(
+  formula: string
+): { ast: AstNode | null; identifiers: Set<string> } {
+  const identifiers = new Set<string>();
+  let tokens: Token[];
+  try {
+    tokens = tokenizeFormula(formula);
+  } catch {
+    return { ast: null, identifiers };
+  }
+  if (tokens.length === 0) return { ast: null, identifiers };
+
+  for (const t of tokens) {
+    if (t.type === 'ident' && !ROUNDING_FUNCTIONS.has(t.name)) {
+      identifiers.add(t.name);
+    }
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  function parseExpr(): AstNode {
+    let left = parseTerm();
+    while (peek()?.type === 'op' && ((peek() as { type: 'op'; op: string }).op === '+' || (peek() as { type: 'op'; op: string }).op === '-')) {
+      const op = (consume() as { type: 'op'; op: '+' | '-' }).op;
+      const right = parseTerm();
+      left = { kind: 'bin', op, left, right };
+    }
+    return left;
+  }
+
+  function parseTerm(): AstNode {
+    let left = parseFactor();
+    while (peek()?.type === 'op' && ((peek() as { type: 'op'; op: string }).op === '*' || (peek() as { type: 'op'; op: string }).op === '/')) {
+      const op = (consume() as { type: 'op'; op: '*' | '/' }).op;
+      const right = parseFactor();
+      left = { kind: 'bin', op, left, right };
+    }
+    return left;
+  }
+
+  function parseFactor(): AstNode {
+    const t = peek();
+    if (!t) throw new Error('Incomplete');
+    if (t.type === 'op' && (t.op === '+' || t.op === '-')) {
+      consume();
+      return { kind: 'unary', sign: t.op === '-' ? -1 : 1, child: parseFactor() };
+    }
+    if (t.type === 'number') {
+      consume();
+      return { kind: 'num', value: t.value };
+    }
+    if (t.type === 'ident') {
+      consume();
+      if (ROUNDING_FUNCTIONS.has(t.name)) {
+        const open = peek();
+        if (!open || open.type !== 'paren' || open.value !== '(') {
+          throw new Error('Missing (');
+        }
+        consume();
+        const target = parseExpr();
+        let digits: AstNode | null = null;
+        if (peek()?.type === 'comma') {
+          consume();
+          digits = parseExpr();
+        }
+        const close = peek();
+        if (!close || close.type !== 'paren' || close.value !== ')') {
+          throw new Error('Missing )');
+        }
+        consume();
+        return { kind: 'round', fn: t.name as RoundingMode, target, digits };
+      }
+      return { kind: 'ident', name: t.name };
+    }
+    if (t.type === 'paren' && t.value === '(') {
+      consume();
+      const val = parseExpr();
+      const close = peek();
+      if (!close || close.type !== 'paren' || close.value !== ')') {
+        throw new Error('Missing )');
+      }
+      consume();
+      return val;
+    }
+    throw new Error('Unexpected token');
+  }
+
+  try {
+    const ast = parseExpr();
+    if (pos < tokens.length) return { ast: null, identifiers };
+    return { ast, identifiers };
+  } catch {
+    return { ast: null, identifiers };
+  }
+}
+
+function evalCompiledAst(
+  node: AstNode,
+  vars: Record<string, number | null>
+): number | null {
+  switch (node.kind) {
+    case 'num':
+      return node.value;
+    case 'ident': {
+      const v = vars[node.name];
+      return v === null || v === undefined || !Number.isFinite(v) ? null : v;
+    }
+    case 'unary': {
+      const v = evalCompiledAst(node.child, vars);
+      return v === null ? null : node.sign * v;
+    }
+    case 'bin': {
+      const l = evalCompiledAst(node.left, vars);
+      if (l === null) return null;
+      const r = evalCompiledAst(node.right, vars);
+      if (r === null) return null;
+      if (node.op === '+') return l + r;
+      if (node.op === '-') return l - r;
+      if (node.op === '*') return l * r;
+      if (Math.abs(r) < 1e-12) return null;
+      return l / r;
+    }
+    case 'round': {
+      const target = evalCompiledAst(node.target, vars);
+      if (target === null) return null;
+      const digits = node.digits ? evalCompiledAst(node.digits, vars) : 0;
+      if (digits === null) return null;
+      return applyRounding(target, node.fn, digits);
+    }
+  }
+}
+
+/**
+ * Finds per-column optimal upper/lower regression bounds for the specified grade & gender scope
+ * such that evaluated students' selisih (nilaiAkhir - nilaiSebelumnya) is as close to 0 as possible
+ * while avoiding negative drops worse than -2 (selisih >= -2).
+ */
+export function computeOptimalRegressionBounds(
+  grade: GradeLevel,
+  scope: RegressionGenderScope,
+  classes: ClassRoom[],
+  allStudents: Student[],
+  config: AssessmentConfig
+): OptimalRegressionResult {
+  const cols = getAssessmentColumns(config, grade);
+  const classMap = new Map(classes.map((c) => [c.id, c]));
+
+  // Pooled stats per grade (exact match with computeStudentRows)
+  const gradeStudents = allStudents.filter(
+    (s) => (classMap.get(s.classId)?.grade ?? 10) === grade
+  );
+  const statsByCol: Record<string, ColumnStats> = {};
+  for (const col of cols) {
+    statsByCol[col.key] = computeColumnStats(gradeStudents, col.key);
+  }
+
+  // Scope-filtered students for selisih evaluation
+  const scopedStudents = gradeStudents.filter((s) => {
+    if (scope === 'all') return true;
+    const cls = classMap.get(s.classId);
+    const gender = cls ? getClassGender(cls) : null;
+    return gender === scope;
+  });
+
+  const { ast, identifiers } = compileFormulaAst(config.formula);
+  const hasUhAvgIdent = identifiers.has('RATA_UH') || identifiers.has('UH_AVG');
+
+  const currentBoundsArr = cols.map((col) =>
+    getGradeRegressionBounds(config, grade, col.key, scope)
+  );
+  const usedInFormulaArr = cols.map(
+    (col) =>
+      identifiers.has(col.key.toUpperCase()) ||
+      (col.type === 'UH' && hasUhAvgIdent)
+  );
+
+  const roundingMode = config.roundingMode ?? 'none';
+  const roundingDecimals = config.roundingDecimals ?? 0;
+
+  interface PrecomputedStudent {
+    nilaiSebelumnya: number;
+    tByCol: (number | null)[];
+    rawByCol: (number | null)[];
+  }
+
+  const evaluatedStudents: PrecomputedStudent[] = [];
+
+  if (ast) {
+    for (const s of scopedStudents) {
+      const rawPrev = s.scores['NILAI_SEBELUMNYA'];
+      if (typeof rawPrev !== 'number' || !Number.isFinite(rawPrev)) continue;
+      const nilaiSebelumnya = roundScore(clampScore(rawPrev));
+
+      const tByCol: (number | null)[] = new Array(cols.length);
+      const rawByCol: (number | null)[] = new Array(cols.length);
+      const testVars: Record<string, number | null> = {};
+      const testUhVals: number[] = [];
+
+      for (let c = 0; c < cols.length; c++) {
+        const col = cols[c];
+        const raw = s.scores[col.key] ?? null;
+        rawByCol[c] = raw;
+        const st = statsByCol[col.key];
+        if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+          tByCol[c] = null;
+          testVars[col.key] = null;
+        } else {
+          tByCol[c] =
+            Math.abs(st.max - st.min) < 1e-9
+              ? 0.5
+              : (raw - st.min) / (st.max - st.min);
+          testVars[col.key] = raw;
+          if (col.type === 'UH') {
+            testUhVals.push(raw);
+          }
+        }
+      }
+
+      const testUhAvg =
+        testUhVals.length > 0
+          ? roundScore(testUhVals.reduce((a, b) => a + b, 0) / testUhVals.length)
+          : null;
+      testVars['RATA_UH'] = testUhAvg;
+      testVars['UH_AVG'] = testUhAvg;
+
+      const testEval = evalCompiledAst(ast, testVars);
+      if (testEval === null || !Number.isFinite(testEval)) continue;
+
+      evaluatedStudents.push({
+        nilaiSebelumnya,
+        tByCol,
+        rawByCol,
+      });
+    }
+  }
+
+  const uhColIndices: number[] = [];
+  for (let c = 0; c < cols.length; c++) {
+    if (cols[c].type === 'UH') uhColIndices.push(c);
+  }
+
+  const evaluateBounds = (
+    boundsList: Array<{ lower: number; upper: number }>
+  ): {
+    loss: number;
+    summary: OptimalBoundsSummaryStats;
+  } => {
+    if (evaluatedStudents.length === 0 || !ast) {
+      return {
+        loss: 0,
+        summary: {
+          evaluatedCount: 0,
+          avgSelisih: null,
+          meanAbsSelisih: null,
+          minSelisih: null,
+          maxSelisih: null,
+          violationCount: 0,
+        },
+      };
+    }
+
+    let sumDiff = 0;
+    let sumAbsDiff = 0;
+    let sumSqDiff = 0;
+    let minDiff = Infinity;
+    let maxDiff = -Infinity;
+    let violationCount = 0;
+    let violationSum = 0;
+
+    const vars: Record<string, number | null> = {};
+
+    for (let i = 0; i < evaluatedStudents.length; i++) {
+      const stu = evaluatedStudents[i];
+      let uhSum = 0;
+      let uhCnt = 0;
+
+      for (let c = 0; c < cols.length; c++) {
+        const raw = stu.rawByCol[c];
+        const t = stu.tByCol[c];
+        if (raw === null || t === null) {
+          vars[cols[c].key] = null;
+          continue;
+        }
+        const curMeta = currentBoundsArr[c];
+        const st = statsByCol[cols[c].key];
+        let conv: number;
+        if (!curMeta.enabled || st.count === 0) {
+          conv = roundScore(raw);
+        } else {
+          const { lower, upper } = boundsList[c];
+          if (Math.abs(st.max - st.min) < 1e-9) {
+            conv = roundScore(clampScore((lower + upper) / 2));
+          } else {
+            conv = roundScore(clampScore(lower + t * (upper - lower)));
+          }
+        }
+        vars[cols[c].key] = conv;
+        if (cols[c].type === 'UH') {
+          uhSum += conv;
+          uhCnt++;
+        }
+      }
+
+      const uhAvg = uhCnt > 0 ? roundScore(uhSum / uhCnt) : null;
+      vars['RATA_UH'] = uhAvg;
+      vars['UH_AVG'] = uhAvg;
+
+      const rawFinal = evalCompiledAst(ast, vars);
+      if (rawFinal === null) continue;
+      const clampedFinal = roundScore(clampScore(rawFinal));
+      const nilaiAkhir = clampScore(
+        applyRounding(clampedFinal, roundingMode, roundingDecimals)
+      );
+      const diff = roundScore(nilaiAkhir - stu.nilaiSebelumnya);
+
+      sumDiff += diff;
+      sumAbsDiff += Math.abs(diff);
+      sumSqDiff += diff * diff;
+      if (diff < minDiff) minDiff = diff;
+      if (diff > maxDiff) maxDiff = diff;
+      if (diff < -2) {
+        violationCount++;
+        violationSum += -2 - diff;
+      }
+    }
+
+    const n = evaluatedStudents.length;
+    const meanDiff = sumDiff / n;
+    const meanAbs = sumAbsDiff / n;
+    const rmse = Math.sqrt(sumSqDiff / n);
+
+    let fracPenalty = 0;
+    let deltaPenalty = 0;
+    for (let c = 0; c < boundsList.length; c++) {
+      if (boundsList[c].lower % 1 !== 0) fracPenalty += 1;
+      if (boundsList[c].upper % 1 !== 0) fracPenalty += 1;
+      deltaPenalty +=
+        Math.abs(boundsList[c].lower - currentBoundsArr[c].lowerBound) +
+        Math.abs(boundsList[c].upper - currentBoundsArr[c].upperBound);
+    }
+
+    const baseLoss =
+      violationCount > 0
+        ? 1e9 + violationCount * 1e6 + violationSum * 1e3 + meanAbs
+        : meanAbs + 0.25 * Math.abs(meanDiff) + 0.08 * rmse;
+
+    const loss = baseLoss + fracPenalty * 1e-4 + deltaPenalty * 1e-6;
+
+    return {
+      loss,
+      summary: {
+        evaluatedCount: n,
+        avgSelisih: roundScore(meanDiff),
+        meanAbsSelisih: roundScore(meanAbs),
+        minSelisih: Number.isFinite(minDiff) ? roundScore(minDiff) : null,
+        maxSelisih: Number.isFinite(maxDiff) ? roundScore(maxDiff) : null,
+        violationCount,
+      },
+    };
+  };
+
+  const initialPairList = currentBoundsArr.map((b) => ({
+    lower: b.lowerBound,
+    upper: b.upperBound,
+  }));
+  const currentEval = evaluateBounds(initialPairList);
+
+  // Fallback when there are no evaluated students with Nilai Sebelumnya
+  if (evaluatedStudents.length === 0 || !ast) {
+    const columns: OptimalBoundsColumnResult[] = cols.map((col, idx) => {
+      const cur = currentBoundsArr[idx];
+      const st = statsByCol[col.key];
+      const rec = computeRecommendation(col.key, col.label, st, config.kkm);
+      return {
+        colKey: col.key,
+        shortLabel: col.shortLabel,
+        label: col.label,
+        stats: st,
+        enabled: cur.enabled,
+        currentLower: cur.lowerBound,
+        currentUpper: cur.upperBound,
+        recommendedLower: cur.enabled ? rec.recommendedLower : cur.lowerBound,
+        recommendedUpper: cur.enabled ? rec.recommendedUpper : cur.upperBound,
+        usedInFormula: usedInFormulaArr[idx],
+      };
+    });
+
+    const fallbackScopeLabel =
+      scope === 'all' ? 'Semua Kelas' : `Kelas ${scope}`;
+    return {
+      grade,
+      scope,
+      columns,
+      currentSummary: currentEval.summary,
+      recommendedSummary: currentEval.summary,
+      usedFallback: true,
+      note: `Belum ada murid di ${fallbackScopeLabel} ${grade} yang memiliki Nilai Sebelumnya dan nilai komponen lengkap. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`,
+    };
+  }
+
+  // Active optimizable column indices
+  const optimizableIndices: number[] = [];
+  for (let c = 0; c < cols.length; c++) {
+    if (
+      currentBoundsArr[c].enabled &&
+      usedInFormulaArr[c] &&
+      statsByCol[cols[c].key].count > 0
+    ) {
+      optimizableIndices.push(c);
+    }
+  }
+
+  let bestBounds = initialPairList.map((p) => ({ ...p }));
+  let bestLoss = currentEval.loss;
+
+  if (optimizableIndices.length > 0) {
+    const minPrev = Math.min(
+      ...evaluatedStudents.map((s) => s.nilaiSebelumnya)
+    );
+    const minSearchL = Math.max(
+      0,
+      Math.min(50, Math.floor((minPrev - 6) / 2) * 2)
+    );
+
+    // Phase 1: Coarse unified grid search across all optimizable columns
+    const unifiedCandidate = bestBounds.map((p) => ({ ...p }));
+    for (let l = minSearchL; l <= 96; l += 2) {
+      for (let u = l; u <= 100; u += 2) {
+        for (const c of optimizableIndices) {
+          unifiedCandidate[c].lower = l;
+          unifiedCandidate[c].upper = u;
+        }
+        const ev = evaluateBounds(unifiedCandidate);
+        if (ev.loss < bestLoss) {
+          bestLoss = ev.loss;
+          bestBounds = unifiedCandidate.map((p) => ({ ...p }));
+        }
+      }
+    }
+
+    // Phase 2: Coordinate descent (coarse -> fine integer -> 0.5 step) across columns
+    const working = bestBounds.map((p) => ({ ...p }));
+    for (let pass = 0; pass < 4; pass++) {
+      let improvedInPass = false;
+      for (const c of optimizableIndices) {
+        let colBestL = working[c].lower;
+        let colBestU = working[c].upper;
+        let colBestLoss = bestLoss;
+
+        // Coarse pass (step 2)
+        for (let l = minSearchL; l <= 98; l += 2) {
+          for (let u = l; u <= 100; u += 2) {
+            working[c].lower = l;
+            working[c].upper = u;
+            const ev = evaluateBounds(working);
+            if (ev.loss < colBestLoss) {
+              colBestLoss = ev.loss;
+              colBestL = l;
+              colBestU = u;
+              improvedInPass = true;
+            }
+          }
+        }
+
+        // Fine integer pass around coarse best
+        const fineLStart = Math.max(0, Math.floor(colBestL) - 4);
+        const fineLEnd = Math.min(100, Math.ceil(colBestL) + 4);
+        const fineUStart = Math.max(0, Math.floor(colBestU) - 4);
+        const fineUEnd = Math.min(100, Math.ceil(colBestU) + 4);
+
+        for (let l = fineLStart; l <= fineLEnd; l += 1) {
+          for (let u = Math.max(l, fineUStart); u <= fineUEnd; u += 1) {
+            working[c].lower = l;
+            working[c].upper = u;
+            const ev = evaluateBounds(working);
+            if (ev.loss < colBestLoss) {
+              colBestLoss = ev.loss;
+              colBestL = l;
+              colBestU = u;
+              improvedInPass = true;
+            }
+          }
+        }
+
+        // Half-step refinement pass (0.5 increments)
+        const halfLStart = Math.max(0, colBestL - 1);
+        const halfLEnd = Math.min(100, colBestL + 1);
+        const halfUStart = Math.max(0, colBestU - 1);
+        const halfUEnd = Math.min(100, colBestU + 1);
+
+        for (let l = halfLStart; l <= halfLEnd; l += 0.5) {
+          for (let u = Math.max(l, halfUStart); u <= halfUEnd; u += 0.5) {
+            working[c].lower = l;
+            working[c].upper = u;
+            const ev = evaluateBounds(working);
+            if (ev.loss < colBestLoss) {
+              colBestLoss = ev.loss;
+              colBestL = l;
+              colBestU = u;
+              improvedInPass = true;
+            }
+          }
+        }
+
+        working[c].lower = colBestL;
+        working[c].upper = colBestU;
+        bestLoss = colBestLoss;
+      }
+
+      if (!improvedInPass) break;
+    }
+
+    bestBounds = working.map((p) => ({ ...p }));
+  }
+
+  const finalEval = evaluateBounds(bestBounds);
+  const columns: OptimalBoundsColumnResult[] = cols.map((col, idx) => ({
+    colKey: col.key,
+    shortLabel: col.shortLabel,
+    label: col.label,
+    stats: statsByCol[col.key],
+    enabled: currentBoundsArr[idx].enabled,
+    currentLower: currentBoundsArr[idx].lowerBound,
+    currentUpper: currentBoundsArr[idx].upperBound,
+    recommendedLower: bestBounds[idx].lower,
+    recommendedUpper: bestBounds[idx].upper,
+    usedInFormula: usedInFormulaArr[idx],
+  }));
+
+  const scopeLabel = scope === 'all' ? 'Semua Kelas' : `Kelas ${scope}`;
+  const note =
+    finalEval.summary.violationCount === 0
+      ? `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) menghasilkan seluruh selisih >= -2 (0 murid perlu perbaikan) dengan rata-rata selisih absolut ${finalEval.summary.meanAbsSelisih?.toFixed(2) ?? '0'}.`
+      : `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) meminimalkan penurunan di bawah -2 hingga tersisa ${finalEval.summary.violationCount} murid karena keterbatasan selisih antar rentang nilai asli.`;
+
+  return {
+    grade,
+    scope,
+    columns,
+    currentSummary: currentEval.summary,
+    recommendedSummary: finalEval.summary,
+    usedFallback: false,
+    note,
+  };
 }
