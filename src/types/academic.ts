@@ -136,7 +136,7 @@ export interface ImportReport {
   createdClasses: string[];
 }
 
-export type ActiveTab = 'gradebook' | 'regression' | 'classes' | 'excel' | 'settings' | 'users';
+export type ActiveTab = 'gradebook' | 'regression' | 'classes' | 'missing' | 'settings' | 'users';
 
 export type UserRole = 'superadmin' | 'guru';
 

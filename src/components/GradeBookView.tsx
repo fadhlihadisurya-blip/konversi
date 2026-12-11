@@ -1025,7 +1025,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                 : 'Tidak ada murid yang cocok dengan filter'}
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
-              Tambahkan murid baru secara manual atau impor daftar murid dari file Excel melalui menu Ekspor &amp; Impor.
+              Tambahkan murid baru secara manual atau tempel daftar murid sekaligus melalui menu Manajemen Kelas.
             </p>
             <button
               type="button"

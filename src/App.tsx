@@ -12,7 +12,6 @@ import {
   SUPERADMIN_EMAIL,
 } from './firebase';
 import {
-  applyExcelImportToFirestore,
   batchCreateStudentDocs,
   batchUpdateStudentsScoresDocs,
   createClassDoc,
@@ -50,7 +49,7 @@ import {
 import { GradeBookView } from './components/GradeBookView';
 import { RegressionAndFormulaView } from './components/RegressionAndFormulaView';
 import { ClassManagementView } from './components/ClassManagementView';
-import { ExcelTransferView } from './components/ExcelTransferView';
+import { BelumInputView } from './components/BelumInputView';
 import { SettingsView } from './components/SettingsView';
 import { UserManagementView } from './components/UserManagementView';
 import { StudentModal } from './components/StudentModal';
@@ -985,7 +984,7 @@ export default function App() {
     { id: 'gradebook', label: 'Buku Nilai' },
     { id: 'regression', label: 'Formula' },
     { id: 'classes', label: 'Manajemen Kelas' },
-    { id: 'excel', label: 'Ekspor & Impor' },
+    { id: 'missing', label: 'Belum Input' },
     { id: 'settings', label: 'Setting' },
     ...(isSuperAdmin
       ? [{ id: 'users' as ActiveTab, label: 'Manajemen Akun' }]
@@ -1145,27 +1144,18 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'excel' && (
-          <ExcelTransferView
+        {activeTab === 'missing' && (
+          <BelumInputView
             classes={classes}
             students={students}
             config={config}
-            defaultSubject={teacherDefaultSubject}
-            onImportComplete={(nextClasses, nextStudents) => {
-              const prevClasses = classes;
-              const prevStudents = students;
-              setClasses(nextClasses);
-              setStudents(nextStudents);
-              if (currentUser) {
-                applyExcelImportToFirestore(
-                  currentUser.uid,
-                  prevClasses,
-                  prevStudents,
-                  nextClasses,
-                  nextStudents
-                ).catch(reportAsyncError);
-              }
+            onUpdateScore={handleUpdateScore}
+            onOpenClassInGradebook={(cls) => {
+              setSelectedGrade(cls.grade);
+              setSelectedClassIds([cls.id]);
+              setActiveTab('gradebook');
             }}
+            onOpenClassManagement={() => setActiveTab('classes')}
           />
         )}
 
