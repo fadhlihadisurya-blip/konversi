@@ -87,6 +87,7 @@ export interface OptimalBoundsTargets {
   targetAvg?: number | null;
   targetMin?: number | null;
   targetMax?: number | null;
+  exactMatch?: boolean;
 }
 
 export interface OptimalBoundsSummaryStats {
@@ -110,6 +111,8 @@ export interface OptimalRegressionResult {
   recommendedSummary: OptimalBoundsSummaryStats;
   usedFallback: boolean;
   hasTargets: boolean;
+  exactMatchRequested: boolean;
+  exactMatchAchieved: boolean;
   note: string;
 }
 

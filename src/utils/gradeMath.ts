@@ -971,6 +971,28 @@ export function computeOptimalRegressionBounds(
       : null;
   const hasTargets =
     targetAvg !== null || targetMin !== null || targetMax !== null;
+  const exactMatchRequested = Boolean(targets?.exactMatch) && hasTargets;
+
+  const isSummaryExact = (
+    meanFinal: number | null,
+    minFinal: number,
+    maxFinal: number
+  ): boolean => {
+    if (!hasTargets) return false;
+    const avgOk =
+      targetAvg === null ||
+      (meanFinal !== null &&
+        Math.abs(roundScore(meanFinal) - roundScore(targetAvg)) < 1e-6);
+    const minOk =
+      targetMin === null ||
+      (Number.isFinite(minFinal) &&
+        Math.abs(roundScore(minFinal) - roundScore(targetMin)) < 1e-6);
+    const maxOk =
+      targetMax === null ||
+      (Number.isFinite(maxFinal) &&
+        Math.abs(roundScore(maxFinal) - roundScore(targetMax)) < 1e-6);
+    return avgOk && minOk && maxOk;
+  };
 
   const cols = getAssessmentColumns(config, grade);
   const classMap = new Map(classes.map((c) => [c.id, c]));
@@ -1071,11 +1093,13 @@ export function computeOptimalRegressionBounds(
     boundsList: Array<{ lower: number; upper: number }>
   ): {
     loss: number;
+    isExact: boolean;
     summary: OptimalBoundsSummaryStats;
   } => {
     if (evaluatedStudents.length === 0 || !ast) {
       return {
         loss: 0,
+        isExact: false,
         summary: {
           evaluatedCount: 0,
           avgSelisih: null,
@@ -1185,8 +1209,40 @@ export function computeOptimalRegressionBounds(
         Math.abs(boundsList[c].upper - currentBoundsArr[c].upperBound);
     }
 
+    const exactHit = isSummaryExact(meanFinal, minFinal, maxFinal);
+
     let baseLoss: number;
-    if (hasTargets) {
+    if (hasTargets && exactMatchRequested) {
+      let totalErr = 0;
+      let sumSqErr = 0;
+      let rawErr = 0;
+      if (targetAvg !== null && meanFinal !== null) {
+        const re = Math.abs(meanFinal - targetAvg);
+        const e = Math.abs(roundScore(meanFinal) - roundScore(targetAvg));
+        rawErr += re;
+        totalErr += e;
+        sumSqErr += e * e;
+      }
+      if (targetMin !== null && Number.isFinite(minFinal)) {
+        const re = Math.abs(minFinal - targetMin);
+        const e = Math.abs(roundScore(minFinal) - roundScore(targetMin));
+        rawErr += re;
+        totalErr += e;
+        sumSqErr += e * e;
+      }
+      if (targetMax !== null && Number.isFinite(maxFinal)) {
+        const re = Math.abs(maxFinal - targetMax);
+        const e = Math.abs(roundScore(maxFinal) - roundScore(targetMax));
+        rawErr += re;
+        totalErr += e;
+        sumSqErr += e * e;
+      }
+      const selisihTieBreaker =
+        prevCount > 0 ? meanAbs * 0.05 + violationCount * 0.5 : 0;
+      baseLoss = exactHit
+        ? selisihTieBreaker
+        : 1e6 + totalErr * 1e5 + sumSqErr * 1e4 + rawErr * 1e3 + selisihTieBreaker * 1e-4;
+    } else if (hasTargets) {
       let targetLoss = 0;
       if (targetAvg !== null && meanFinal !== null) {
         const e = Math.abs(meanFinal - targetAvg);
@@ -1210,10 +1266,12 @@ export function computeOptimalRegressionBounds(
           : meanAbs + 0.25 * Math.abs(meanDiff ?? 0) + 0.08 * rmse;
     }
 
-    const loss = baseLoss + fracPenalty * 1e-4 + deltaPenalty * 1e-6;
+    const fracWeight = exactMatchRequested ? 1e-5 : 1e-4;
+    const loss = baseLoss + fracPenalty * fracWeight + deltaPenalty * 1e-6;
 
     return {
       loss,
+      isExact: exactHit,
       summary: {
         evaluatedCount: prevCount,
         avgSelisih: meanDiff !== null ? roundScore(meanDiff) : null,
@@ -1265,6 +1323,8 @@ export function computeOptimalRegressionBounds(
       recommendedSummary: currentEval.summary,
       usedFallback: true,
       hasTargets,
+      exactMatchRequested,
+      exactMatchAchieved: false,
       note: hasTargets
         ? `Belum ada murid di ${fallbackScopeLabel} ${grade} dengan nilai komponen lengkap untuk menghitung target nilai akhir. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`
         : `Belum ada murid di ${fallbackScopeLabel} ${grade} yang memiliki Nilai Sebelumnya dan nilai komponen lengkap. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`,
@@ -1285,6 +1345,12 @@ export function computeOptimalRegressionBounds(
 
   let bestBounds = initialPairList.map((p) => ({ ...p }));
   let bestLoss = currentEval.loss;
+  let bestIsExact = currentEval.isExact;
+
+  const roundBound1 = (v: number) =>
+    Math.min(100, Math.max(0, Math.round(v * 10) / 10));
+  const roundBound2 = (v: number) =>
+    Math.min(100, Math.max(0, roundScore(v)));
 
   if (optimizableIndices.length > 0) {
     const prevScores = evaluatedStudents
@@ -1312,31 +1378,101 @@ export function computeOptimalRegressionBounds(
         const ev = evaluateBounds(unifiedCandidate);
         if (ev.loss < bestLoss) {
           bestLoss = ev.loss;
+          bestIsExact = ev.isExact;
           bestBounds = unifiedCandidate.map((p) => ({ ...p }));
         }
       }
     }
 
-    // Phase 2: Coordinate descent (coarse -> fine integer -> 0.5 step) across columns
+    // Phase 1b: Iterative affine scaling & shift seeding for exact-match mode
+    if (exactMatchRequested && !bestIsExact) {
+      let seedBounds = bestBounds.map((p) => ({ ...p }));
+      for (let iter = 0; iter < 16; iter++) {
+        const curSeed = evaluateBounds(seedBounds);
+        if (curSeed.isExact) {
+          if (curSeed.loss < bestLoss) {
+            bestLoss = curSeed.loss;
+            bestIsExact = true;
+            bestBounds = seedBounds.map((p) => ({ ...p }));
+          }
+          break;
+        }
+        const { avgFinal, minFinal, maxFinal } = curSeed.summary;
+        const candidate = seedBounds.map((p) => ({ ...p }));
+        if (
+          targetMin !== null &&
+          targetMax !== null &&
+          minFinal !== null &&
+          maxFinal !== null &&
+          maxFinal - minFinal > 1e-6
+        ) {
+          const targetRange = Math.max(0, targetMax - targetMin);
+          const scale = targetRange / (maxFinal - minFinal);
+          const dampedScale = iter < 6 ? scale : 1 + (scale - 1) * 0.7;
+          for (const c of optimizableIndices) {
+            const nl = roundBound2(
+              targetMin + (seedBounds[c].lower - minFinal) * dampedScale
+            );
+            const nu = roundBound2(
+              targetMin + (seedBounds[c].upper - minFinal) * dampedScale
+            );
+            candidate[c].lower = Math.min(nl, nu);
+            candidate[c].upper = Math.max(nl, nu);
+          }
+        } else {
+          let delta = 0;
+          if (targetAvg !== null && avgFinal !== null) {
+            delta = targetAvg - avgFinal;
+          } else if (targetMin !== null && minFinal !== null) {
+            delta = targetMin - minFinal;
+          } else if (targetMax !== null && maxFinal !== null) {
+            delta = targetMax - maxFinal;
+          }
+          if (Math.abs(delta) < 1e-4) break;
+          for (const c of optimizableIndices) {
+            const nl = roundBound2(seedBounds[c].lower + delta);
+            const nu = roundBound2(seedBounds[c].upper + delta);
+            candidate[c].lower = Math.min(nl, nu);
+            candidate[c].upper = Math.max(nl, nu);
+          }
+        }
+
+        const candEval = evaluateBounds(candidate);
+        if (candEval.loss < bestLoss) {
+          bestLoss = candEval.loss;
+          bestIsExact = candEval.isExact;
+          bestBounds = candidate.map((p) => ({ ...p }));
+        }
+        if (candEval.loss >= curSeed.loss - 1e-6) break;
+        seedBounds = candidate;
+      }
+    }
+
+    // Phase 2: Coordinate descent (coarse -> fine integer -> 0.5 -> optional 0.1 / 0.01)
     const working = bestBounds.map((p) => ({ ...p }));
-    for (let pass = 0; pass < 4; pass++) {
+    const maxPasses = exactMatchRequested ? 6 : 4;
+    for (let pass = 0; pass < maxPasses; pass++) {
       let improvedInPass = false;
       for (const c of optimizableIndices) {
         let colBestL = working[c].lower;
         let colBestU = working[c].upper;
         let colBestLoss = bestLoss;
+        let colBestExact = bestIsExact;
 
         // Coarse pass (step 2)
-        for (let l = minSearchL; l <= 98; l += 2) {
-          for (let u = l; u <= 100; u += 2) {
-            working[c].lower = l;
-            working[c].upper = u;
-            const ev = evaluateBounds(working);
-            if (ev.loss < colBestLoss) {
-              colBestLoss = ev.loss;
-              colBestL = l;
-              colBestU = u;
-              improvedInPass = true;
+        if (!(exactMatchRequested && colBestExact && pass > 0)) {
+          for (let l = minSearchL; l <= 98; l += 2) {
+            for (let u = l; u <= 100; u += 2) {
+              working[c].lower = l;
+              working[c].upper = u;
+              const ev = evaluateBounds(working);
+              if (ev.loss < colBestLoss) {
+                colBestLoss = ev.loss;
+                colBestExact = ev.isExact;
+                colBestL = l;
+                colBestU = u;
+                improvedInPass = true;
+              }
             }
           }
         }
@@ -1354,6 +1490,7 @@ export function computeOptimalRegressionBounds(
             const ev = evaluateBounds(working);
             if (ev.loss < colBestLoss) {
               colBestLoss = ev.loss;
+              colBestExact = ev.isExact;
               colBestL = l;
               colBestU = u;
               improvedInPass = true;
@@ -1369,27 +1506,92 @@ export function computeOptimalRegressionBounds(
 
         for (let l = halfLStart; l <= halfLEnd; l += 0.5) {
           for (let u = Math.max(l, halfUStart); u <= halfUEnd; u += 0.5) {
-            working[c].lower = l;
-            working[c].upper = u;
+            const rl = roundBound1(l);
+            const ru = roundBound1(u);
+            working[c].lower = rl;
+            working[c].upper = ru;
             const ev = evaluateBounds(working);
             if (ev.loss < colBestLoss) {
               colBestLoss = ev.loss;
-              colBestL = l;
-              colBestU = u;
+              colBestExact = ev.isExact;
+              colBestL = rl;
+              colBestU = ru;
               improvedInPass = true;
             }
           }
         }
 
-        working[c].lower = colBestL;
-        working[c].upper = colBestU;
+        // Tenth-step refinement pass (0.1 increments) for exact-match mode
+        if (exactMatchRequested && !colBestExact) {
+          const tenthLStart = Math.max(0, roundBound1(colBestL - 0.6));
+          const tenthLEnd = Math.min(100, roundBound1(colBestL + 0.6));
+          const tenthUStart = Math.max(0, roundBound1(colBestU - 0.6));
+          const tenthUEnd = Math.min(100, roundBound1(colBestU + 0.6));
+
+          for (let l = tenthLStart; l <= tenthLEnd + 1e-6; l += 0.1) {
+            const rl = roundBound1(l);
+            for (
+              let u = Math.max(rl, tenthUStart);
+              u <= tenthUEnd + 1e-6;
+              u += 0.1
+            ) {
+              const ru = roundBound1(u);
+              working[c].lower = rl;
+              working[c].upper = ru;
+              const ev = evaluateBounds(working);
+              if (ev.loss < colBestLoss) {
+                colBestLoss = ev.loss;
+                colBestExact = ev.isExact;
+                colBestL = rl;
+                colBestU = ru;
+                improvedInPass = true;
+              }
+            }
+          }
+        }
+
+        // Hundredth-step refinement pass (0.01 increments) if still not exact
+        if (exactMatchRequested && !colBestExact) {
+          const hLStart = Math.max(0, roundBound2(colBestL - 0.08));
+          const hLEnd = Math.min(100, roundBound2(colBestL + 0.08));
+          const hUStart = Math.max(0, roundBound2(colBestU - 0.08));
+          const hUEnd = Math.min(100, roundBound2(colBestU + 0.08));
+
+          for (let l = hLStart; l <= hLEnd + 1e-6; l += 0.01) {
+            const rl = roundBound2(l);
+            for (
+              let u = Math.max(rl, hUStart);
+              u <= hUEnd + 1e-6;
+              u += 0.01
+            ) {
+              const ru = roundBound2(u);
+              working[c].lower = rl;
+              working[c].upper = ru;
+              const ev = evaluateBounds(working);
+              if (ev.loss < colBestLoss) {
+                colBestLoss = ev.loss;
+                colBestExact = ev.isExact;
+                colBestL = rl;
+                colBestU = ru;
+                improvedInPass = true;
+              }
+            }
+          }
+        }
+
+        working[c].lower = roundBound2(colBestL);
+        working[c].upper = roundBound2(colBestU);
         bestLoss = colBestLoss;
+        bestIsExact = colBestExact;
       }
 
-      if (!improvedInPass) break;
+      if (!improvedInPass || (exactMatchRequested && bestIsExact)) break;
     }
 
-    bestBounds = working.map((p) => ({ ...p }));
+    bestBounds = working.map((p) => ({
+      lower: roundBound2(p.lower),
+      upper: roundBound2(p.upper),
+    }));
   }
 
   const finalEval = evaluateBounds(bestBounds);
@@ -1418,16 +1620,22 @@ export function computeOptimalRegressionBounds(
       resultParts.push(`Rata-rata ${finalEval.summary.avgFinal.toFixed(2)}`);
     }
     if (finalEval.summary.minFinal !== null) {
-      resultParts.push(`Terendah ${finalEval.summary.minFinal.toFixed(1)}`);
+      resultParts.push(`Terendah ${finalEval.summary.minFinal.toFixed(2)}`);
     }
     if (finalEval.summary.maxFinal !== null) {
-      resultParts.push(`Tertinggi ${finalEval.summary.maxFinal.toFixed(1)}`);
+      resultParts.push(`Tertinggi ${finalEval.summary.maxFinal.toFixed(2)}`);
     }
     const selisihNote =
       finalEval.summary.evaluatedCount > 0
         ? ` Selisih turun < -2: ${finalEval.summary.violationCount} dari ${finalEval.summary.evaluatedCount} murid.`
         : '';
-    note = `Optimasi ${finalEval.summary.finalEvaluatedCount} murid (${scopeLabel} ${grade}) untuk target ${targetParts.join(', ')} menghasilkan proyeksi ${resultParts.join(', ')}.${selisihNote}`;
+    if (exactMatchRequested) {
+      note = finalEval.isExact
+        ? `Mode Harus sesuai berhasil: proyeksi ${resultParts.join(', ')} tepat sama dengan target ${targetParts.join(', ')} pada ${finalEval.summary.finalEvaluatedCount} murid (${scopeLabel} ${grade}).${selisihNote}`
+        : `Mode Harus sesuai: target ${targetParts.join(', ')} tidak dapat dicapai persis karena keterbatasan sebaran nilai asli atau aturan pembulatan. Hasil terdekat pada ${finalEval.summary.finalEvaluatedCount} murid (${scopeLabel} ${grade}): ${resultParts.join(', ')}.${selisihNote}`;
+    } else {
+      note = `Optimasi ${finalEval.summary.finalEvaluatedCount} murid (${scopeLabel} ${grade}) untuk target ${targetParts.join(', ')} menghasilkan proyeksi ${resultParts.join(', ')}.${selisihNote}`;
+    }
   } else {
     note =
       finalEval.summary.violationCount === 0
@@ -1443,6 +1651,8 @@ export function computeOptimalRegressionBounds(
     recommendedSummary: finalEval.summary,
     usedFallback: false,
     hasTargets,
+    exactMatchRequested,
+    exactMatchAchieved: finalEval.isExact,
     note,
   };
 }

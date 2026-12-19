@@ -108,11 +108,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   const [targetAvgInput, setTargetAvgInput] = useState('');
   const [targetMinInput, setTargetMinInput] = useState('');
   const [targetMaxInput, setTargetMaxInput] = useState('');
+  const [exactMatchTarget, setExactMatchTarget] = useState(false);
   const [debouncedTargets, setDebouncedTargets] = useState<{
     targetAvg: number | null;
     targetMin: number | null;
     targetMax: number | null;
-  }>({ targetAvg: null, targetMin: null, targetMax: null });
+    exactMatch: boolean;
+  }>({ targetAvg: null, targetMin: null, targetMax: null, exactMatch: false });
 
   const parseTargetScore = (raw: string): number | null => {
     const trimmed = raw.trim().replace(',', '.');
@@ -132,13 +134,20 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   const isTargetPending =
     parsedTargetAvg !== debouncedTargets.targetAvg ||
     parsedTargetMin !== debouncedTargets.targetMin ||
-    parsedTargetMax !== debouncedTargets.targetMax;
+    parsedTargetMax !== debouncedTargets.targetMax ||
+    exactMatchTarget !== debouncedTargets.exactMatch;
 
   useEffect(() => {
     setTargetAvgInput('');
     setTargetMinInput('');
     setTargetMaxInput('');
-    setDebouncedTargets({ targetAvg: null, targetMin: null, targetMax: null });
+    setExactMatchTarget(false);
+    setDebouncedTargets({
+      targetAvg: null,
+      targetMin: null,
+      targetMax: null,
+      exactMatch: false,
+    });
   }, [selectedGrade]);
 
   useEffect(() => {
@@ -147,10 +156,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
         targetAvg: parsedTargetAvg,
         targetMin: parsedTargetMin,
         targetMax: parsedTargetMax,
+        exactMatch: exactMatchTarget,
       });
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [parsedTargetAvg, parsedTargetMin, parsedTargetMax]);
+  }, [parsedTargetAvg, parsedTargetMin, parsedTargetMax, exactMatchTarget]);
 
   const targetValidationWarning = useMemo(() => {
     if (
@@ -1987,13 +1997,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         </span>
                       )}
                     </div>
-                    {hasAnyTargetInput && (
+                    {(hasAnyTargetInput || exactMatchTarget) && (
                       <button
                         type="button"
                         onClick={() => {
                           setTargetAvgInput('');
                           setTargetMinInput('');
                           setTargetMaxInput('');
+                          setExactMatchTarget(false);
                         }}
                         className="text-[11px] font-medium text-brand-700 transition-colors hover:text-brand-800 hover:underline whitespace-nowrap shrink-0"
                       >
@@ -2058,6 +2069,27 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     </label>
                   </div>
 
+                  <label className="mt-2.5 flex cursor-pointer items-start gap-2 select-none">
+                    <input
+                      type="checkbox"
+                      checked={exactMatchTarget}
+                      onChange={(e) => setExactMatchTarget(e.target.checked)}
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 accent-[#244673]"
+                    />
+                    <span className="text-[11px] leading-snug text-slate-600">
+                      <span className="font-semibold text-slate-800">Harus sesuai</span>{' '}
+                      <span className="text-slate-500">
+                        — tentukan batas bawah &amp; atas tiap kolom agar nilai akhir sama persis dengan target yang diisi.
+                      </span>
+                    </span>
+                  </label>
+
+                  {exactMatchTarget && !hasAnyTargetInput && (
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      Isi minimal satu kolom target (Rata-rata, Terendah, atau Tertinggi) untuk mengaktifkan pencocokan persis.
+                    </p>
+                  )}
+
                   {targetValidationWarning && (
                     <p className="mt-2 text-[11px] font-medium text-amber-700">
                       {targetValidationWarning}
@@ -2096,10 +2128,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         </div>
                         <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
                           <span className="text-xs text-slate-400 line-through">
-                            {optimizationResult.currentSummary.minFinal?.toFixed(1) ?? '—'}
+                            {optimizationResult.currentSummary.minFinal?.toFixed(
+                              optimizationResult.exactMatchRequested ? 2 : 1
+                            ) ?? '—'}
                           </span>
                           <span className="text-base font-bold text-brand-700">
-                            {optimizationResult.recommendedSummary.minFinal?.toFixed(1) ?? '—'}
+                            {optimizationResult.recommendedSummary.minFinal?.toFixed(
+                              optimizationResult.exactMatchRequested ? 2 : 1
+                            ) ?? '—'}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
@@ -2115,10 +2151,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         </div>
                         <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
                           <span className="text-xs text-slate-400 line-through">
-                            {optimizationResult.currentSummary.maxFinal?.toFixed(1) ?? '—'}
+                            {optimizationResult.currentSummary.maxFinal?.toFixed(
+                              optimizationResult.exactMatchRequested ? 2 : 1
+                            ) ?? '—'}
                           </span>
                           <span className="text-base font-bold text-brand-700">
-                            {optimizationResult.recommendedSummary.maxFinal?.toFixed(1) ?? '—'}
+                            {optimizationResult.recommendedSummary.maxFinal?.toFixed(
+                              optimizationResult.exactMatchRequested ? 2 : 1
+                            ) ?? '—'}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[10px] text-slate-400">
@@ -2206,7 +2246,15 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                 </div>
               )}
 
-              <p className="rounded-lg border border-slate-200/80 bg-[#F8FAFC] px-3.5 py-2.5 text-xs leading-relaxed text-slate-600">
+              <p
+                className={`rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed ${
+                  optimizationResult.exactMatchRequested
+                    ? optimizationResult.exactMatchAchieved
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50/70 text-amber-800'
+                    : 'border-slate-200/80 bg-[#F8FAFC] text-slate-600'
+                }`}
+              >
                 {optimizationResult.note}
               </p>
 
