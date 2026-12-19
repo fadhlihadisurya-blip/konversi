@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
@@ -88,6 +89,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   onRedo,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterNeedsFix, setFilterNeedsFix] = useState(false);
   const [showConvertedSub, setShowConvertedSub] = useState(true);
   const [showNisColumn, setShowNisColumn] = useState(true);
   const [showClassColumn, setShowClassColumn] = useState(true);
@@ -142,6 +144,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     setTargetMinInput('');
     setTargetMaxInput('');
     setExactMatchTarget(false);
+    setFilterNeedsFix(false);
     setDebouncedTargets({
       targetAvg: null,
       targetMin: null,
@@ -270,16 +273,26 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     }
   };
 
+  const needsFixCount = useMemo(
+    () =>
+      computedRows.filter((r) => r.selisih !== null && r.selisih < -2).length,
+    [computedRows]
+  );
+
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return computedRows;
-    return computedRows.filter(
-      (r) =>
+    return computedRows.filter((r) => {
+      if (filterNeedsFix && !(r.selisih !== null && r.selisih < -2)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         r.student.name.toLowerCase().includes(q) ||
         r.student.nis.toLowerCase().includes(q) ||
         r.className.toLowerCase().includes(q)
-    );
-  }, [computedRows, searchQuery]);
+      );
+    });
+  }, [computedRows, searchQuery, filterNeedsFix]);
 
   const summaryStats = useMemo(() => {
     const finalValues = filteredRows
@@ -1158,19 +1171,33 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             <p className="text-sm font-semibold text-slate-800">
               {gradeStudents.length === 0
                 ? `Belum ada data murid di Kelas ${selectedGrade}`
+                : filterNeedsFix
+                ? 'Tidak ada nilai yang perlu perbaikan'
                 : 'Tidak ada murid yang cocok dengan filter'}
             </p>
             <p className="mt-1 max-w-md text-xs text-slate-500">
-              Tambahkan murid baru secara manual atau tempel daftar murid sekaligus melalui menu Manajemen Kelas.
+              {filterNeedsFix
+                ? 'Semua nilai yang sudah lengkap memiliki selisih aman (>= -2).'
+                : 'Tambahkan murid baru secara manual atau tempel daftar murid sekaligus melalui menu Manajemen Kelas.'}
             </p>
-            <button
-              type="button"
-              onClick={onAddStudentClick}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Murid
-            </button>
+            {filterNeedsFix ? (
+              <button
+                type="button"
+                onClick={() => setFilterNeedsFix(false)}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
+              >
+                Tampilkan Semua Murid
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onAddStudentClick}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Murid
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1560,7 +1587,37 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     </div>
                   </th>
                   <th className="px-3 py-3 text-right whitespace-nowrap">Selisih</th>
-                  <th className="px-3 py-3 whitespace-nowrap">Nilai Turun</th>
+                  <th className="px-3 py-3 whitespace-nowrap">
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>Nilai Turun</span>
+                      <button
+                        type="button"
+                        onClick={() => setFilterNeedsFix((prev) => !prev)}
+                        aria-pressed={filterNeedsFix}
+                        aria-label={
+                          filterNeedsFix
+                            ? 'Tampilkan semua nilai'
+                            : 'Filter nilai yang perlu perbaikan'
+                        }
+                        title={
+                          filterNeedsFix
+                            ? `Menampilkan ${needsFixCount} murid perlu perbaikan · Klik untuk tampilkan semua`
+                            : needsFixCount > 0
+                            ? `Filter nilai perlu perbaikan (${needsFixCount} murid)`
+                            : 'Filter nilai perlu perbaikan (0 murid)'
+                        }
+                        className={`inline-flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${
+                          filterNeedsFix
+                            ? 'border-red-600 bg-red-600 text-white shadow-xs hover:bg-red-700'
+                            : needsFixCount > 0
+                            ? 'border-red-200 bg-red-50 text-red-600 hover:border-red-300 hover:bg-red-100'
+                            : 'border-slate-200 bg-white text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                        }`}
+                      >
+                        <AlertCircle className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </th>
                 </tr>
               </thead>
 
