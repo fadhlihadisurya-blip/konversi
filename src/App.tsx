@@ -94,6 +94,160 @@ export default function App() {
   const pendingConfigTimerRef = useRef<number | null>(null);
   const pendingConfigPayloadRef = useRef<AssessmentConfig | null>(null);
 
+  const MAX_HISTORY_STEPS = 5;
+
+  interface StudentScoreChange {
+    studentId: string;
+    beforeScores: Record<string, number | null>;
+    afterScores: Record<string, number | null>;
+  }
+
+  interface HistoryEntry {
+    beforeConfig?: AssessmentConfig;
+    afterConfig?: AssessmentConfig;
+    studentScoreChanges?: StudentScoreChange[];
+  }
+
+  const [undoStack, setUndoStack] = useState<HistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<HistoryEntry[]>([]);
+  const undoStackRef = useRef<HistoryEntry[]>([]);
+  const redoStackRef = useRef<HistoryEntry[]>([]);
+  const configRef = useRef<AssessmentConfig>(config);
+  const studentsRef = useRef<Student[]>(students);
+  const lastEditMetaRef = useRef<{
+    type: 'score' | 'config';
+    key: string;
+    time: number;
+  } | null>(null);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  useEffect(() => {
+    studentsRef.current = students;
+  }, [students]);
+
+  const cloneConfigSnapshot = (cfg: AssessmentConfig): AssessmentConfig =>
+    JSON.parse(JSON.stringify(cfg)) as AssessmentConfig;
+
+  const cloneScoresSnapshot = (
+    scores: Record<string, number | null>
+  ): Record<string, number | null> => ({ ...scores });
+
+  const scoresEqual = (
+    a: Record<string, number | null>,
+    b: Record<string, number | null>
+  ): boolean => {
+    const aKeys = Object.keys(a).sort();
+    const bKeys = Object.keys(b).sort();
+    if (aKeys.length !== bKeys.length) return false;
+    for (let i = 0; i < aKeys.length; i++) {
+      if (aKeys[i] !== bKeys[i]) return false;
+      if ((a[aKeys[i]] ?? null) !== (b[bKeys[i]] ?? null)) return false;
+    }
+    return true;
+  };
+
+  const configsEqual = (a: AssessmentConfig, b: AssessmentConfig): boolean =>
+    JSON.stringify(a) === JSON.stringify(b);
+
+  const commitHistoryStacks = (
+    nextUndo: HistoryEntry[],
+    nextRedo: HistoryEntry[]
+  ) => {
+    const cappedUndo = nextUndo.slice(-MAX_HISTORY_STEPS);
+    const cappedRedo = nextRedo.slice(-MAX_HISTORY_STEPS);
+    undoStackRef.current = cappedUndo;
+    redoStackRef.current = cappedRedo;
+    setUndoStack(cappedUndo);
+    setRedoStack(cappedRedo);
+  };
+
+  const resetHistory = () => {
+    lastEditMetaRef.current = null;
+    commitHistoryStacks([], []);
+  };
+
+  const pushHistoryEntry = (
+    entry: HistoryEntry,
+    coalesce?: { type: 'score' | 'config'; key: string; windowMs: number }
+  ) => {
+    const now = Date.now();
+    const prevUndo = undoStackRef.current;
+
+    if (
+      coalesce &&
+      lastEditMetaRef.current &&
+      lastEditMetaRef.current.type === coalesce.type &&
+      lastEditMetaRef.current.key === coalesce.key &&
+      now - lastEditMetaRef.current.time < coalesce.windowMs &&
+      prevUndo.length > 0
+    ) {
+      const top = prevUndo[prevUndo.length - 1];
+      let merged: HistoryEntry | null = null;
+      let revertedToNoop = false;
+
+      if (
+        coalesce.type === 'score' &&
+        top.studentScoreChanges?.length === 1 &&
+        entry.studentScoreChanges?.length === 1 &&
+        top.studentScoreChanges[0].studentId ===
+          entry.studentScoreChanges[0].studentId
+      ) {
+        const beforeScores = top.studentScoreChanges[0].beforeScores;
+        const afterScores = entry.studentScoreChanges[0].afterScores;
+        if (scoresEqual(beforeScores, afterScores)) {
+          revertedToNoop = true;
+        } else {
+          merged = {
+            studentScoreChanges: [
+              {
+                studentId: top.studentScoreChanges[0].studentId,
+                beforeScores,
+                afterScores,
+              },
+            ],
+          };
+        }
+      } else if (
+        coalesce.type === 'config' &&
+        top.beforeConfig &&
+        entry.afterConfig
+      ) {
+        if (configsEqual(top.beforeConfig, entry.afterConfig)) {
+          revertedToNoop = true;
+        } else {
+          merged = {
+            beforeConfig: top.beforeConfig,
+            afterConfig: entry.afterConfig,
+          };
+        }
+      }
+
+      if (revertedToNoop) {
+        lastEditMetaRef.current = null;
+        commitHistoryStacks(prevUndo.slice(0, -1), []);
+        return;
+      }
+
+      if (merged) {
+        lastEditMetaRef.current = {
+          type: coalesce.type,
+          key: coalesce.key,
+          time: now,
+        };
+        commitHistoryStacks([...prevUndo.slice(0, -1), merged], []);
+        return;
+      }
+    }
+
+    lastEditMetaRef.current = coalesce
+      ? { type: coalesce.type, key: coalesce.key, time: now }
+      : null;
+    commitHistoryStacks([...prevUndo, entry], []);
+  };
+
   const reportAsyncError = (err: unknown) => {
     setAsyncError(err instanceof Error ? err : new Error(String(err)));
   };
@@ -109,6 +263,9 @@ export default function App() {
         setClasses([]);
         setStudents([]);
         setConfig(INITIAL_CONFIG);
+        configRef.current = INITIAL_CONFIG;
+        studentsRef.current = [];
+        resetHistory();
         setActiveTab('gradebook');
       }
     });
@@ -432,25 +589,152 @@ export default function App() {
     };
   };
 
+  const applyConfigToStateAndCloud = (
+    targetConfig: AssessmentConfig,
+    immediate = false
+  ) => {
+    configRef.current = targetConfig;
+    setConfig(targetConfig);
+    if (!currentUser) return;
+    if (pendingConfigTimerRef.current !== null) {
+      window.clearTimeout(pendingConfigTimerRef.current);
+      pendingConfigTimerRef.current = null;
+    }
+    if (immediate) {
+      pendingConfigPayloadRef.current = null;
+      saveConfigDoc(currentUser.uid, targetConfig).catch(reportAsyncError);
+      return;
+    }
+    pendingConfigPayloadRef.current = targetConfig;
+    pendingConfigTimerRef.current = window.setTimeout(() => {
+      pendingConfigTimerRef.current = null;
+      pendingConfigPayloadRef.current = null;
+      saveConfigDoc(currentUser.uid, targetConfig).catch(reportAsyncError);
+    }, 400);
+  };
+
   const handleUpdateConfig = (
     updater: (prev: AssessmentConfig) => AssessmentConfig
   ) => {
-    setConfig((prev) => {
-      const resolved = computeNextConfig(prev, updater);
-      if (currentUser) {
-        if (pendingConfigTimerRef.current !== null) {
-          window.clearTimeout(pendingConfigTimerRef.current);
+    const prev = configRef.current;
+    const resolved = computeNextConfig(prev, updater);
+    if (!configsEqual(prev, resolved)) {
+      const changedKeys: string[] = [];
+      const prevRec = prev as unknown as Record<string, unknown>;
+      const nextRec = resolved as unknown as Record<string, unknown>;
+      const allKeys = new Set([...Object.keys(prevRec), ...Object.keys(nextRec)]);
+      for (const k of allKeys) {
+        if (JSON.stringify(prevRec[k]) !== JSON.stringify(nextRec[k])) {
+          changedKeys.push(k);
         }
-        pendingConfigPayloadRef.current = resolved;
-        pendingConfigTimerRef.current = window.setTimeout(() => {
-          pendingConfigTimerRef.current = null;
-          pendingConfigPayloadRef.current = null;
-          saveConfigDoc(currentUser.uid, resolved).catch(reportAsyncError);
-        }, 400);
       }
-      return resolved;
-    });
+      const configKey = changedKeys.sort().join(',');
+      const shouldCoalesce = configKey === 'formula' || configKey === 'kkm';
+      pushHistoryEntry(
+        {
+          beforeConfig: cloneConfigSnapshot(prev),
+          afterConfig: cloneConfigSnapshot(resolved),
+        },
+        shouldCoalesce
+          ? { type: 'config', key: configKey, windowMs: 1200 }
+          : undefined
+      );
+    }
+    applyConfigToStateAndCloud(resolved, false);
   };
+
+  const applyHistoryEntry = (entry: HistoryEntry, direction: 'undo' | 'redo') => {
+    const targetConfig =
+      direction === 'undo' ? entry.beforeConfig : entry.afterConfig;
+    if (targetConfig) {
+      applyConfigToStateAndCloud(cloneConfigSnapshot(targetConfig), true);
+    }
+
+    if (entry.studentScoreChanges && entry.studentScoreChanges.length > 0) {
+      const changeMap = new Map<string, Record<string, number | null>>();
+      for (const ch of entry.studentScoreChanges) {
+        const scores =
+          direction === 'undo' ? ch.beforeScores : ch.afterScores;
+        changeMap.set(ch.studentId, sanitizeScores(cloneScoresSnapshot(scores)));
+      }
+
+      const firestoreUpdates: Array<{
+        studentId: string;
+        scores: Record<string, number | null>;
+      }> = [];
+
+      const nextStudents = studentsRef.current.map((s) => {
+        if (!changeMap.has(s.id)) return s;
+        const existingTimer = pendingStudentTimersRef.current.get(s.id);
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          pendingStudentTimersRef.current.delete(s.id);
+        }
+        pendingStudentPayloadsRef.current.delete(s.id);
+        const restoredScores = changeMap.get(s.id)!;
+        firestoreUpdates.push({ studentId: s.id, scores: restoredScores });
+        return { ...s, scores: restoredScores };
+      });
+
+      studentsRef.current = nextStudents;
+      setStudents(nextStudents);
+
+      if (currentUser && firestoreUpdates.length > 0) {
+        batchUpdateStudentsScoresDocs(currentUser.uid, firestoreUpdates).catch(
+          reportAsyncError
+        );
+      }
+    }
+  };
+
+  const handleUndo = () => {
+    const prevUndo = undoStackRef.current;
+    if (prevUndo.length === 0) return;
+    const entry = prevUndo[prevUndo.length - 1];
+    lastEditMetaRef.current = null;
+    commitHistoryStacks(prevUndo.slice(0, -1), [...redoStackRef.current, entry]);
+    applyHistoryEntry(entry, 'undo');
+  };
+
+  const handleRedo = () => {
+    const prevRedo = redoStackRef.current;
+    if (prevRedo.length === 0) return;
+    const entry = prevRedo[prevRedo.length - 1];
+    lastEditMetaRef.current = null;
+    commitHistoryStacks([...undoStackRef.current, entry], prevRedo.slice(0, -1));
+    applyHistoryEntry(entry, 'redo');
+  };
+
+  useEffect(() => {
+    if (!workspaceReady || !currentUser) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (undoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (redoStackRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   // Students displayed in GradeBookView (either all in selectedGrade, or checked classes in selectedGrade)
   const visibleStudents = useMemo(() => {
@@ -477,34 +761,44 @@ export default function App() {
     colKey: string,
     value: number | null
   ) => {
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id !== studentId) return s;
-        const nextScores = sanitizeScores({
-          ...s.scores,
-          [colKey]: value,
-        });
-        if (currentUser) {
-          const existingTimer = pendingStudentTimersRef.current.get(studentId);
-          if (existingTimer !== undefined) {
-            window.clearTimeout(existingTimer);
-          }
-          pendingStudentPayloadsRef.current.set(studentId, nextScores);
-          const timerId = window.setTimeout(() => {
-            pendingStudentTimersRef.current.delete(studentId);
-            pendingStudentPayloadsRef.current.delete(studentId);
-            updateStudentScoresDoc(currentUser.uid, studentId, nextScores).catch(
-              reportAsyncError
-            );
-          }, 400);
-          pendingStudentTimersRef.current.set(studentId, timerId);
-        }
-        return {
-          ...s,
-          scores: nextScores,
-        };
-      })
+    const currentStudent = studentsRef.current.find((s) => s.id === studentId);
+    if (!currentStudent) return;
+
+    const beforeScores = cloneScoresSnapshot(currentStudent.scores);
+    const nextScores = sanitizeScores({
+      ...currentStudent.scores,
+      [colKey]: value,
+    });
+    if (scoresEqual(beforeScores, nextScores)) return;
+
+    pushHistoryEntry(
+      {
+        studentScoreChanges: [{ studentId, beforeScores, afterScores: nextScores }],
+      },
+      { type: 'score', key: `${studentId}::${colKey}`, windowMs: 1200 }
     );
+
+    const nextStudents = studentsRef.current.map((s) =>
+      s.id === studentId ? { ...s, scores: nextScores } : s
+    );
+    studentsRef.current = nextStudents;
+    setStudents(nextStudents);
+
+    if (currentUser) {
+      const existingTimer = pendingStudentTimersRef.current.get(studentId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      pendingStudentPayloadsRef.current.set(studentId, nextScores);
+      const timerId = window.setTimeout(() => {
+        pendingStudentTimersRef.current.delete(studentId);
+        pendingStudentPayloadsRef.current.delete(studentId);
+        updateStudentScoresDoc(currentUser.uid, studentId, nextScores).catch(
+          reportAsyncError
+        );
+      }, 400);
+      pendingStudentTimersRef.current.set(studentId, timerId);
+    }
   };
 
   const handleBulkUpdateColumnScores = (
@@ -516,27 +810,39 @@ export default function App() {
       studentId: string;
       scores: Record<string, number | null>;
     }> = [];
+    const scoreChanges: StudentScoreChange[] = [];
 
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (!updateMap.has(s.id)) return s;
-        const existingTimer = pendingStudentTimersRef.current.get(s.id);
-        if (existingTimer !== undefined) {
-          window.clearTimeout(existingTimer);
-          pendingStudentTimersRef.current.delete(s.id);
-        }
-        pendingStudentPayloadsRef.current.delete(s.id);
-        const nextScores = sanitizeScores({
-          ...s.scores,
-          [colKey]: updateMap.get(s.id) ?? null,
-        });
-        firestoreUpdates.push({ studentId: s.id, scores: nextScores });
-        return {
-          ...s,
-          scores: nextScores,
-        };
-      })
-    );
+    const nextStudents = studentsRef.current.map((s) => {
+      if (!updateMap.has(s.id)) return s;
+      const beforeScores = cloneScoresSnapshot(s.scores);
+      const nextScores = sanitizeScores({
+        ...s.scores,
+        [colKey]: updateMap.get(s.id) ?? null,
+      });
+      if (scoresEqual(beforeScores, nextScores)) return s;
+      const existingTimer = pendingStudentTimersRef.current.get(s.id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        pendingStudentTimersRef.current.delete(s.id);
+      }
+      pendingStudentPayloadsRef.current.delete(s.id);
+      scoreChanges.push({
+        studentId: s.id,
+        beforeScores,
+        afterScores: nextScores,
+      });
+      firestoreUpdates.push({ studentId: s.id, scores: nextScores });
+      return {
+        ...s,
+        scores: nextScores,
+      };
+    });
+
+    if (scoreChanges.length === 0) return;
+
+    pushHistoryEntry({ studentScoreChanges: scoreChanges });
+    studentsRef.current = nextStudents;
+    setStudents(nextStudents);
 
     if (currentUser && firestoreUpdates.length > 0) {
       batchUpdateStudentsScoresDocs(currentUser.uid, firestoreUpdates).catch(
@@ -547,7 +853,8 @@ export default function App() {
 
   const handleDeleteUhColumn = (grade: GradeLevel, colKey: string) => {
     const deletedIdx = Number(colKey.replace('UH', ''));
-    const currentCount = config.uhCountByGrade?.[grade] ?? 0;
+    const prevConfig = configRef.current;
+    const currentCount = prevConfig.uhCountByGrade?.[grade] ?? 0;
     if (
       !Number.isInteger(deletedIdx) ||
       deletedIdx < 1 ||
@@ -564,41 +871,41 @@ export default function App() {
       studentId: string;
       scores: Record<string, number | null>;
     }> = [];
+    const scoreChanges: StudentScoreChange[] = [];
 
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (!gradeClassIds.has(s.classId)) return s;
-        const existingTimer = pendingStudentTimersRef.current.get(s.id);
-        if (existingTimer !== undefined) {
-          window.clearTimeout(existingTimer);
-          pendingStudentTimersRef.current.delete(s.id);
+    const nextStudents = studentsRef.current.map((s) => {
+      if (!gradeClassIds.has(s.classId)) return s;
+      const existingTimer = pendingStudentTimersRef.current.get(s.id);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        pendingStudentTimersRef.current.delete(s.id);
+      }
+      pendingStudentPayloadsRef.current.delete(s.id);
+      const beforeScores = cloneScoresSnapshot(s.scores);
+      const nextScores = { ...s.scores };
+      for (let i = deletedIdx; i < currentCount; i++) {
+        const nextKey = `UH${i + 1}`;
+        const curKey = `UH${i}`;
+        if (nextScores[nextKey] !== undefined) {
+          nextScores[curKey] = nextScores[nextKey];
+        } else {
+          delete nextScores[curKey];
         }
-        pendingStudentPayloadsRef.current.delete(s.id);
-        const nextScores = { ...s.scores };
-        for (let i = deletedIdx; i < currentCount; i++) {
-          const nextKey = `UH${i + 1}`;
-          const curKey = `UH${i}`;
-          if (nextScores[nextKey] !== undefined) {
-            nextScores[curKey] = nextScores[nextKey];
-          } else {
-            delete nextScores[curKey];
-          }
-        }
-        delete nextScores[`UH${currentCount}`];
-        const cleanScores = sanitizeScores(nextScores);
-        firestoreStudentUpdates.push({ studentId: s.id, scores: cleanScores });
-        return { ...s, scores: cleanScores };
-      })
-    );
+      }
+      delete nextScores[`UH${currentCount}`];
+      const cleanScores = sanitizeScores(nextScores);
+      if (!scoresEqual(beforeScores, cleanScores)) {
+        scoreChanges.push({
+          studentId: s.id,
+          beforeScores,
+          afterScores: cleanScores,
+        });
+      }
+      firestoreStudentUpdates.push({ studentId: s.id, scores: cleanScores });
+      return { ...s, scores: cleanScores };
+    });
 
-    if (currentUser && firestoreStudentUpdates.length > 0) {
-      batchUpdateStudentsScoresDocs(
-        currentUser.uid,
-        firestoreStudentUpdates
-      ).catch(reportAsyncError);
-    }
-
-    handleUpdateConfig((prev) => {
+    const nextConfig = computeNextConfig(prevConfig, (prev) => {
       const prevCount = prev.uhCountByGrade?.[grade] ?? 0;
       if (deletedIdx < 1 || deletedIdx > prevCount) return prev;
 
@@ -659,6 +966,24 @@ export default function App() {
         },
       };
     });
+
+    pushHistoryEntry({
+      beforeConfig: cloneConfigSnapshot(prevConfig),
+      afterConfig: cloneConfigSnapshot(nextConfig),
+      ...(scoreChanges.length > 0 ? { studentScoreChanges: scoreChanges } : {}),
+    });
+
+    studentsRef.current = nextStudents;
+    setStudents(nextStudents);
+
+    if (currentUser && firestoreStudentUpdates.length > 0) {
+      batchUpdateStudentsScoresDocs(
+        currentUser.uid,
+        firestoreStudentUpdates
+      ).catch(reportAsyncError);
+    }
+
+    applyConfigToStateAndCloud(nextConfig, true);
   };
 
   const handleSaveStudent = (data: {
@@ -680,6 +1005,18 @@ export default function App() {
     const cleanScores = sanitizeScores(data.scores);
 
     if (data.id) {
+      const prevStudent = studentsRef.current.find((s) => s.id === data.id);
+      if (prevStudent && !scoresEqual(prevStudent.scores, cleanScores)) {
+        pushHistoryEntry({
+          studentScoreChanges: [
+            {
+              studentId: data.id,
+              beforeScores: cloneScoresSnapshot(prevStudent.scores),
+              afterScores: cleanScores,
+            },
+          ],
+        });
+      }
       const updatedStudent: Student = {
         id: data.id,
         nis: data.nis,
@@ -687,9 +1024,11 @@ export default function App() {
         classId: data.classId,
         scores: cleanScores,
       };
-      setStudents((prev) =>
-        prev.map((s) => (s.id === data.id ? updatedStudent : s))
+      const nextStudents = studentsRef.current.map((s) =>
+        s.id === data.id ? updatedStudent : s
       );
+      studentsRef.current = nextStudents;
+      setStudents(nextStudents);
       if (currentUser) {
         updateStudentProfileDoc(currentUser.uid, updatedStudent).catch(
           reportAsyncError
@@ -1116,6 +1455,12 @@ export default function App() {
             onBulkUpdateScores={handleBulkUpdateColumnScores}
             onDeleteUhColumn={handleDeleteUhColumn}
             onAddStudentClick={() => openAddStudentModal()}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            undoCount={undoStack.length}
+            redoCount={redoStack.length}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
           />
         )}
 

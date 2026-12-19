@@ -83,6 +83,12 @@ export interface OptimalBoundsColumnResult {
   usedInFormula: boolean;
 }
 
+export interface OptimalBoundsTargets {
+  targetAvg?: number | null;
+  targetMin?: number | null;
+  targetMax?: number | null;
+}
+
 export interface OptimalBoundsSummaryStats {
   evaluatedCount: number;
   avgSelisih: number | null;
@@ -90,6 +96,10 @@ export interface OptimalBoundsSummaryStats {
   minSelisih: number | null;
   maxSelisih: number | null;
   violationCount: number;
+  finalEvaluatedCount: number;
+  avgFinal: number | null;
+  minFinal: number | null;
+  maxFinal: number | null;
 }
 
 export interface OptimalRegressionResult {
@@ -99,6 +109,7 @@ export interface OptimalRegressionResult {
   currentSummary: OptimalBoundsSummaryStats;
   recommendedSummary: OptimalBoundsSummaryStats;
   usedFallback: boolean;
+  hasTargets: boolean;
   note: string;
 }
 

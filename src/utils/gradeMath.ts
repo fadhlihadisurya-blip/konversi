@@ -9,6 +9,7 @@ import {
   GradeLevel,
   OptimalBoundsColumnResult,
   OptimalBoundsSummaryStats,
+  OptimalBoundsTargets,
   OptimalRegressionResult,
   RegressionBounds,
   RegressionGenderScope,
@@ -953,8 +954,24 @@ export function computeOptimalRegressionBounds(
   scope: RegressionGenderScope,
   classes: ClassRoom[],
   allStudents: Student[],
-  config: AssessmentConfig
+  config: AssessmentConfig,
+  targets?: OptimalBoundsTargets
 ): OptimalRegressionResult {
+  const targetAvg =
+    typeof targets?.targetAvg === 'number' && Number.isFinite(targets.targetAvg)
+      ? clampScore(targets.targetAvg)
+      : null;
+  const targetMin =
+    typeof targets?.targetMin === 'number' && Number.isFinite(targets.targetMin)
+      ? clampScore(targets.targetMin)
+      : null;
+  const targetMax =
+    typeof targets?.targetMax === 'number' && Number.isFinite(targets.targetMax)
+      ? clampScore(targets.targetMax)
+      : null;
+  const hasTargets =
+    targetAvg !== null || targetMin !== null || targetMax !== null;
+
   const cols = getAssessmentColumns(config, grade);
   const classMap = new Map(classes.map((c) => [c.id, c]));
 
@@ -967,7 +984,7 @@ export function computeOptimalRegressionBounds(
     statsByCol[col.key] = computeColumnStats(gradeStudents, col.key);
   }
 
-  // Scope-filtered students for selisih evaluation
+  // Scope-filtered students for evaluation
   const scopedStudents = gradeStudents.filter((s) => {
     if (scope === 'all') return true;
     const cls = classMap.get(s.classId);
@@ -991,7 +1008,7 @@ export function computeOptimalRegressionBounds(
   const roundingDecimals = config.roundingDecimals ?? 0;
 
   interface PrecomputedStudent {
-    nilaiSebelumnya: number;
+    nilaiSebelumnya: number | null;
     tByCol: (number | null)[];
     rawByCol: (number | null)[];
   }
@@ -1001,8 +1018,11 @@ export function computeOptimalRegressionBounds(
   if (ast) {
     for (const s of scopedStudents) {
       const rawPrev = s.scores['NILAI_SEBELUMNYA'];
-      if (typeof rawPrev !== 'number' || !Number.isFinite(rawPrev)) continue;
-      const nilaiSebelumnya = roundScore(clampScore(rawPrev));
+      const hasValidPrev = typeof rawPrev === 'number' && Number.isFinite(rawPrev);
+      if (!hasTargets && !hasValidPrev) continue;
+      const nilaiSebelumnya = hasValidPrev
+        ? roundScore(clampScore(rawPrev))
+        : null;
 
       const tByCol: (number | null)[] = new Array(cols.length);
       const rawByCol: (number | null)[] = new Array(cols.length);
@@ -1047,11 +1067,6 @@ export function computeOptimalRegressionBounds(
     }
   }
 
-  const uhColIndices: number[] = [];
-  for (let c = 0; c < cols.length; c++) {
-    if (cols[c].type === 'UH') uhColIndices.push(c);
-  }
-
   const evaluateBounds = (
     boundsList: Array<{ lower: number; upper: number }>
   ): {
@@ -1068,6 +1083,10 @@ export function computeOptimalRegressionBounds(
           minSelisih: null,
           maxSelisih: null,
           violationCount: 0,
+          finalEvaluatedCount: 0,
+          avgFinal: null,
+          minFinal: null,
+          maxFinal: null,
         },
       };
     }
@@ -1077,8 +1096,14 @@ export function computeOptimalRegressionBounds(
     let sumSqDiff = 0;
     let minDiff = Infinity;
     let maxDiff = -Infinity;
+    let prevCount = 0;
     let violationCount = 0;
     let violationSum = 0;
+
+    let sumFinal = 0;
+    let minFinal = Infinity;
+    let maxFinal = -Infinity;
+    let finalCount = 0;
 
     const vars: Record<string, number | null> = {};
 
@@ -1124,23 +1149,31 @@ export function computeOptimalRegressionBounds(
       const nilaiAkhir = clampScore(
         applyRounding(clampedFinal, roundingMode, roundingDecimals)
       );
-      const diff = roundScore(nilaiAkhir - stu.nilaiSebelumnya);
 
-      sumDiff += diff;
-      sumAbsDiff += Math.abs(diff);
-      sumSqDiff += diff * diff;
-      if (diff < minDiff) minDiff = diff;
-      if (diff > maxDiff) maxDiff = diff;
-      if (diff < -2) {
-        violationCount++;
-        violationSum += -2 - diff;
+      finalCount++;
+      sumFinal += nilaiAkhir;
+      if (nilaiAkhir < minFinal) minFinal = nilaiAkhir;
+      if (nilaiAkhir > maxFinal) maxFinal = nilaiAkhir;
+
+      if (stu.nilaiSebelumnya !== null) {
+        const diff = roundScore(nilaiAkhir - stu.nilaiSebelumnya);
+        prevCount++;
+        sumDiff += diff;
+        sumAbsDiff += Math.abs(diff);
+        sumSqDiff += diff * diff;
+        if (diff < minDiff) minDiff = diff;
+        if (diff > maxDiff) maxDiff = diff;
+        if (diff < -2) {
+          violationCount++;
+          violationSum += -2 - diff;
+        }
       }
     }
 
-    const n = evaluatedStudents.length;
-    const meanDiff = sumDiff / n;
-    const meanAbs = sumAbsDiff / n;
-    const rmse = Math.sqrt(sumSqDiff / n);
+    const meanFinal = finalCount > 0 ? sumFinal / finalCount : null;
+    const meanDiff = prevCount > 0 ? sumDiff / prevCount : null;
+    const meanAbs = prevCount > 0 ? sumAbsDiff / prevCount : 0;
+    const rmse = prevCount > 0 ? Math.sqrt(sumSqDiff / prevCount) : 0;
 
     let fracPenalty = 0;
     let deltaPenalty = 0;
@@ -1152,22 +1185,46 @@ export function computeOptimalRegressionBounds(
         Math.abs(boundsList[c].upper - currentBoundsArr[c].upperBound);
     }
 
-    const baseLoss =
-      violationCount > 0
-        ? 1e9 + violationCount * 1e6 + violationSum * 1e3 + meanAbs
-        : meanAbs + 0.25 * Math.abs(meanDiff) + 0.08 * rmse;
+    let baseLoss: number;
+    if (hasTargets) {
+      let targetLoss = 0;
+      if (targetAvg !== null && meanFinal !== null) {
+        const e = Math.abs(meanFinal - targetAvg);
+        targetLoss += e * 3.0 + e * e * 0.5;
+      }
+      if (targetMin !== null && Number.isFinite(minFinal)) {
+        const e = Math.abs(minFinal - targetMin);
+        targetLoss += e * 2.5 + e * e * 0.5;
+      }
+      if (targetMax !== null && Number.isFinite(maxFinal)) {
+        const e = Math.abs(maxFinal - targetMax);
+        targetLoss += e * 2.5 + e * e * 0.5;
+      }
+      const selisihTieBreaker =
+        prevCount > 0 ? meanAbs * 0.05 + violationCount * 0.5 : 0;
+      baseLoss = targetLoss * 100 + selisihTieBreaker;
+    } else {
+      baseLoss =
+        violationCount > 0
+          ? 1e9 + violationCount * 1e6 + violationSum * 1e3 + meanAbs
+          : meanAbs + 0.25 * Math.abs(meanDiff ?? 0) + 0.08 * rmse;
+    }
 
     const loss = baseLoss + fracPenalty * 1e-4 + deltaPenalty * 1e-6;
 
     return {
       loss,
       summary: {
-        evaluatedCount: n,
-        avgSelisih: roundScore(meanDiff),
-        meanAbsSelisih: roundScore(meanAbs),
+        evaluatedCount: prevCount,
+        avgSelisih: meanDiff !== null ? roundScore(meanDiff) : null,
+        meanAbsSelisih: prevCount > 0 ? roundScore(meanAbs) : null,
         minSelisih: Number.isFinite(minDiff) ? roundScore(minDiff) : null,
         maxSelisih: Number.isFinite(maxDiff) ? roundScore(maxDiff) : null,
         violationCount,
+        finalEvaluatedCount: finalCount,
+        avgFinal: meanFinal !== null ? roundScore(meanFinal) : null,
+        minFinal: Number.isFinite(minFinal) ? roundScore(minFinal) : null,
+        maxFinal: Number.isFinite(maxFinal) ? roundScore(maxFinal) : null,
       },
     };
   };
@@ -1178,7 +1235,7 @@ export function computeOptimalRegressionBounds(
   }));
   const currentEval = evaluateBounds(initialPairList);
 
-  // Fallback when there are no evaluated students with Nilai Sebelumnya
+  // Fallback when there are no evaluated students
   if (evaluatedStudents.length === 0 || !ast) {
     const columns: OptimalBoundsColumnResult[] = cols.map((col, idx) => {
       const cur = currentBoundsArr[idx];
@@ -1207,7 +1264,10 @@ export function computeOptimalRegressionBounds(
       currentSummary: currentEval.summary,
       recommendedSummary: currentEval.summary,
       usedFallback: true,
-      note: `Belum ada murid di ${fallbackScopeLabel} ${grade} yang memiliki Nilai Sebelumnya dan nilai komponen lengkap. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`,
+      hasTargets,
+      note: hasTargets
+        ? `Belum ada murid di ${fallbackScopeLabel} ${grade} dengan nilai komponen lengkap untuk menghitung target nilai akhir. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`
+        : `Belum ada murid di ${fallbackScopeLabel} ${grade} yang memiliki Nilai Sebelumnya dan nilai komponen lengkap. Rekomendasi disusun berdasarkan standar KKM (${config.kkm}).`,
     };
   }
 
@@ -1227,17 +1287,23 @@ export function computeOptimalRegressionBounds(
   let bestLoss = currentEval.loss;
 
   if (optimizableIndices.length > 0) {
-    const minPrev = Math.min(
-      ...evaluatedStudents.map((s) => s.nilaiSebelumnya)
-    );
+    const prevScores = evaluatedStudents
+      .map((s) => s.nilaiSebelumnya)
+      .filter((v): v is number => v !== null);
+    const anchors: number[] = [];
+    if (prevScores.length > 0) anchors.push(Math.min(...prevScores));
+    if (targetMin !== null) anchors.push(targetMin);
+    if (targetAvg !== null) anchors.push(targetAvg - 12);
+    if (anchors.length === 0) anchors.push(config.kkm);
+    const minAnchor = Math.min(...anchors);
     const minSearchL = Math.max(
       0,
-      Math.min(50, Math.floor((minPrev - 6) / 2) * 2)
+      Math.min(50, Math.floor((minAnchor - (hasTargets ? 10 : 6)) / 2) * 2)
     );
 
     // Phase 1: Coarse unified grid search across all optimizable columns
     const unifiedCandidate = bestBounds.map((p) => ({ ...p }));
-    for (let l = minSearchL; l <= 96; l += 2) {
+    for (let l = minSearchL; l <= 98; l += 2) {
       for (let u = l; u <= 100; u += 2) {
         for (const c of optimizableIndices) {
           unifiedCandidate[c].lower = l;
@@ -1341,10 +1407,33 @@ export function computeOptimalRegressionBounds(
   }));
 
   const scopeLabel = scope === 'all' ? 'Semua Kelas' : `Kelas ${scope}`;
-  const note =
-    finalEval.summary.violationCount === 0
-      ? `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) menghasilkan seluruh selisih >= -2 (0 murid perlu perbaikan) dengan rata-rata selisih absolut ${finalEval.summary.meanAbsSelisih?.toFixed(2) ?? '0'}.`
-      : `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) meminimalkan penurunan di bawah -2 hingga tersisa ${finalEval.summary.violationCount} murid karena keterbatasan selisih antar rentang nilai asli.`;
+  let note: string;
+  if (hasTargets) {
+    const targetParts: string[] = [];
+    if (targetAvg !== null) targetParts.push(`Rata-rata ${targetAvg}`);
+    if (targetMin !== null) targetParts.push(`Terendah ${targetMin}`);
+    if (targetMax !== null) targetParts.push(`Tertinggi ${targetMax}`);
+    const resultParts: string[] = [];
+    if (finalEval.summary.avgFinal !== null) {
+      resultParts.push(`Rata-rata ${finalEval.summary.avgFinal.toFixed(2)}`);
+    }
+    if (finalEval.summary.minFinal !== null) {
+      resultParts.push(`Terendah ${finalEval.summary.minFinal.toFixed(1)}`);
+    }
+    if (finalEval.summary.maxFinal !== null) {
+      resultParts.push(`Tertinggi ${finalEval.summary.maxFinal.toFixed(1)}`);
+    }
+    const selisihNote =
+      finalEval.summary.evaluatedCount > 0
+        ? ` Selisih turun < -2: ${finalEval.summary.violationCount} dari ${finalEval.summary.evaluatedCount} murid.`
+        : '';
+    note = `Optimasi ${finalEval.summary.finalEvaluatedCount} murid (${scopeLabel} ${grade}) untuk target ${targetParts.join(', ')} menghasilkan proyeksi ${resultParts.join(', ')}.${selisihNote}`;
+  } else {
+    note =
+      finalEval.summary.violationCount === 0
+        ? `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) menghasilkan seluruh selisih >= -2 (0 murid perlu perbaikan) dengan rata-rata selisih absolut ${finalEval.summary.meanAbsSelisih?.toFixed(2) ?? '0'}.`
+        : `Optimasi ${evaluatedStudents.length} murid (${scopeLabel} ${grade}) meminimalkan penurunan di bawah -2 hingga tersisa ${finalEval.summary.violationCount} murid karena keterbatasan selisih antar rentang nilai asli.`;
+  }
 
   return {
     grade,
@@ -1353,6 +1442,7 @@ export function computeOptimalRegressionBounds(
     currentSummary: currentEval.summary,
     recommendedSummary: finalEval.summary,
     usedFallback: false,
+    hasTargets,
     note,
   };
 }

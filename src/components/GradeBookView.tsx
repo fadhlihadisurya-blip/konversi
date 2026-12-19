@@ -8,9 +8,11 @@ import {
   IdCard,
   Lightbulb,
   Plus,
+  Redo2,
   School,
   Search,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import { ScoreCellInput } from './ScoreCellInput';
@@ -56,6 +58,12 @@ interface GradeBookViewProps {
   ) => void;
   onDeleteUhColumn: (grade: GradeLevel, colKey: string) => void;
   onAddStudentClick: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 export const GradeBookView: React.FC<GradeBookViewProps> = ({
@@ -72,6 +80,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   onBulkUpdateScores,
   onDeleteUhColumn,
   onAddStudentClick,
+  canUndo,
+  canRedo,
+  undoCount,
+  redoCount,
+  onUndo,
+  onRedo,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [showConvertedSub, setShowConvertedSub] = useState(true);
@@ -91,6 +105,77 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   const [showRecommendModal, setShowRecommendModal] = useState(false);
   const [recommendScope, setRecommendScope] =
     useState<RegressionGenderScope>(activeScope);
+  const [targetAvgInput, setTargetAvgInput] = useState('');
+  const [targetMinInput, setTargetMinInput] = useState('');
+  const [targetMaxInput, setTargetMaxInput] = useState('');
+  const [debouncedTargets, setDebouncedTargets] = useState<{
+    targetAvg: number | null;
+    targetMin: number | null;
+    targetMax: number | null;
+  }>({ targetAvg: null, targetMin: null, targetMax: null });
+
+  const parseTargetScore = (raw: string): number | null => {
+    const trimmed = raw.trim().replace(',', '.');
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return null;
+    return Math.min(100, Math.max(0, n));
+  };
+
+  const parsedTargetAvg = parseTargetScore(targetAvgInput);
+  const parsedTargetMin = parseTargetScore(targetMinInput);
+  const parsedTargetMax = parseTargetScore(targetMaxInput);
+  const hasAnyTargetInput =
+    targetAvgInput.trim() !== '' ||
+    targetMinInput.trim() !== '' ||
+    targetMaxInput.trim() !== '';
+  const isTargetPending =
+    parsedTargetAvg !== debouncedTargets.targetAvg ||
+    parsedTargetMin !== debouncedTargets.targetMin ||
+    parsedTargetMax !== debouncedTargets.targetMax;
+
+  useEffect(() => {
+    setTargetAvgInput('');
+    setTargetMinInput('');
+    setTargetMaxInput('');
+    setDebouncedTargets({ targetAvg: null, targetMin: null, targetMax: null });
+  }, [selectedGrade]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedTargets({
+        targetAvg: parsedTargetAvg,
+        targetMin: parsedTargetMin,
+        targetMax: parsedTargetMax,
+      });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [parsedTargetAvg, parsedTargetMin, parsedTargetMax]);
+
+  const targetValidationWarning = useMemo(() => {
+    if (
+      parsedTargetMin !== null &&
+      parsedTargetMax !== null &&
+      parsedTargetMin > parsedTargetMax
+    ) {
+      return 'Target Terendah tidak boleh lebih besar dari target Tertinggi.';
+    }
+    if (
+      parsedTargetAvg !== null &&
+      parsedTargetMin !== null &&
+      parsedTargetAvg < parsedTargetMin
+    ) {
+      return 'Target Rata-rata sebaiknya tidak lebih kecil dari target Terendah.';
+    }
+    if (
+      parsedTargetAvg !== null &&
+      parsedTargetMax !== null &&
+      parsedTargetAvg > parsedTargetMax
+    ) {
+      return 'Target Rata-rata sebaiknya tidak lebih besar dari target Tertinggi.';
+    }
+    return null;
+  }, [parsedTargetAvg, parsedTargetMin, parsedTargetMax]);
 
   useEffect(() => {
     if (!pendingDeleteUh && !showRecommendModal) return;
@@ -532,9 +617,18 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
       recommendScope,
       classes,
       students,
-      config
+      config,
+      debouncedTargets
     );
-  }, [showRecommendModal, selectedGrade, recommendScope, classes, students, config]);
+  }, [
+    showRecommendModal,
+    selectedGrade,
+    recommendScope,
+    classes,
+    students,
+    config,
+    debouncedTargets,
+  ]);
 
   const handleApplyRecommendation = () => {
     if (!optimizationResult) return;
@@ -622,9 +716,41 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     <div className="space-y-5">
       {/* Page Title & Contextual Metadata */}
       <div className="border-b border-slate-200/80 pb-5">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          BUKU NILAI
-        </h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            BUKU NILAI
+          </h1>
+          <div className="flex items-center gap-1" role="group" aria-label="Riwayat perubahan">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title={
+                canUndo
+                  ? `Undo (${undoCount}/5) · Ctrl+Z`
+                  : 'Tidak ada perubahan untuk dibatalkan'
+              }
+              aria-label="Undo perubahan terakhir"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-600 shrink-0"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title={
+                canRedo
+                  ? `Redo (${redoCount}/5) · Ctrl+Y`
+                  : 'Tidak ada perubahan untuk diulang'
+              }
+              aria-label="Redo perubahan terakhir"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-600 shrink-0"
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>
             Konversi Tingkat:{' '}
@@ -1809,117 +1935,274 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             </div>
 
             <div className="space-y-4 overflow-y-auto px-6 py-5">
-              {/* Target scope switcher */}
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-[#F7F9FB] px-4 py-2.5">
-                <span className="text-xs font-medium text-slate-600">
-                  Target Optimasi:
-                </span>
-                <div
-                  className="flex items-center gap-3"
-                  role="radiogroup"
-                  aria-label="Target scope rekomendasi"
-                >
-                  {(
-                    [
-                      { value: 'all', label: 'Semua (Putra & Putri disamakan)' },
-                      { value: 'Putra', label: 'Putra saja' },
-                      { value: 'Putri', label: 'Putri saja' },
-                    ] as const
-                  ).map((opt) => (
-                    <label
-                      key={opt.value}
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors select-none ${
-                        recommendScope === opt.value
-                          ? 'bg-white text-brand-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
+              {/* Target scope switcher & final score targets */}
+              <div className="rounded-xl border border-slate-200/80 bg-[#F7F9FB] px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-slate-600">
+                    Target Optimasi:
+                  </span>
+                  <div
+                    className="flex flex-wrap items-center gap-2 sm:gap-3"
+                    role="radiogroup"
+                    aria-label="Target scope rekomendasi"
+                  >
+                    {(
+                      [
+                        { value: 'all', label: 'Semua (Putra & Putri disamakan)' },
+                        { value: 'Putra', label: 'Putra saja' },
+                        { value: 'Putri', label: 'Putri saja' },
+                      ] as const
+                    ).map((opt) => (
+                      <label
+                        key={opt.value}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-colors select-none ${
+                          recommendScope === opt.value
+                            ? 'bg-white text-brand-800 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="recommend-scope-modal"
+                          value={opt.value}
+                          checked={recommendScope === opt.value}
+                          onChange={() => setRecommendScope(opt.value)}
+                          className="h-3.5 w-3.5 accent-[#244673]"
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-3 border-t border-slate-200/80 pt-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-medium text-slate-600">
+                        Target Nilai Akhir (opsional)
+                      </span>
+                      {isTargetPending && (
+                        <span className="text-[10px] text-slate-400">
+                          Menghitung...
+                        </span>
+                      )}
+                    </div>
+                    {hasAnyTargetInput && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTargetAvgInput('');
+                          setTargetMinInput('');
+                          setTargetMaxInput('');
+                        }}
+                        className="text-[11px] font-medium text-brand-700 transition-colors hover:text-brand-800 hover:underline whitespace-nowrap shrink-0"
+                      >
+                        Reset Target
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-medium text-slate-500">
+                        Rata-rata
+                      </span>
                       <input
-                        type="radio"
-                        name="recommend-scope-modal"
-                        value={opt.value}
-                        checked={recommendScope === opt.value}
-                        onChange={() => setRecommendScope(opt.value)}
-                        className="h-3.5 w-3.5 accent-[#244673]"
+                        type="text"
+                        inputMode="decimal"
+                        value={targetAvgInput}
+                        onChange={(e) => setTargetAvgInput(e.target.value)}
+                        placeholder={
+                          optimizationResult.currentSummary.avgFinal !== null
+                            ? `Saat ini: ${optimizationResult.currentSummary.avgFinal.toFixed(1)}`
+                            : '0–100'
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/15 focus:outline-none"
                       />
-                      <span>{opt.label}</span>
                     </label>
-                  ))}
+
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-medium text-slate-500">
+                        Terendah
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={targetMinInput}
+                        onChange={(e) => setTargetMinInput(e.target.value)}
+                        placeholder={
+                          optimizationResult.currentSummary.minFinal !== null
+                            ? `Saat ini: ${optimizationResult.currentSummary.minFinal.toFixed(1)}`
+                            : '0–100'
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/15 focus:outline-none"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <span className="mb-1 block text-[11px] font-medium text-slate-500">
+                        Tertinggi
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={targetMaxInput}
+                        onChange={(e) => setTargetMaxInput(e.target.value)}
+                        placeholder={
+                          optimizationResult.currentSummary.maxFinal !== null
+                            ? `Saat ini: ${optimizationResult.currentSummary.maxFinal.toFixed(1)}`
+                            : '0–100'
+                        }
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs tabular-nums text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/15 focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {targetValidationWarning && (
+                    <p className="mt-2 text-[11px] font-medium text-amber-700">
+                      {targetValidationWarning}
+                    </p>
+                  )}
                 </div>
               </div>
 
               {/* Before / After Projection Summary */}
               {!optimizationResult.usedFallback && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-500">
-                      Rata-rata |Selisih| ke 0
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-                      <span className="text-xs text-slate-400 line-through">
-                        {optimizationResult.currentSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
-                      </span>
-                      <span className="text-base font-bold text-brand-700">
-                        {optimizationResult.recommendedSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[10px] text-slate-400">
-                      Rata-rata selisih:{' '}
-                      {optimizationResult.recommendedSummary.avgSelisih !== null
-                        ? `${optimizationResult.recommendedSummary.avgSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.avgSelisih.toFixed(2)}`
-                        : '—'}
-                    </div>
-                  </div>
+                <div className="space-y-3">
+                  {optimizationResult.recommendedSummary.finalEvaluatedCount > 0 && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Nilai Akhir · Rata-rata
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.avgFinal?.toFixed(2) ?? '—'}
+                          </span>
+                          <span className="text-base font-bold text-brand-700">
+                            {optimizationResult.recommendedSummary.avgFinal?.toFixed(2) ?? '—'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          {debouncedTargets.targetAvg !== null
+                            ? `Target: ${debouncedTargets.targetAvg}`
+                            : `Dari ${optimizationResult.recommendedSummary.finalEvaluatedCount} murid`}
+                        </div>
+                      </div>
 
-                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-500">
-                      Selisih Terendah
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-                      <span className="text-xs text-slate-400 line-through">
-                        {optimizationResult.currentSummary.minSelisih !== null
-                          ? optimizationResult.currentSummary.minSelisih.toFixed(1)
-                          : '—'}
-                      </span>
-                      <span
-                        className={`text-base font-bold ${
-                          (optimizationResult.recommendedSummary.minSelisih ?? 0) >= -2
-                            ? 'text-emerald-700'
-                            : 'text-red-600'
-                        }`}
-                      >
-                        {optimizationResult.recommendedSummary.minSelisih !== null
-                          ? `${optimizationResult.recommendedSummary.minSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.minSelisih.toFixed(1)}`
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[10px] text-slate-400">
-                      Batas aman minimal: -2.0
-                    </div>
-                  </div>
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Nilai Akhir · Terendah
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.minFinal?.toFixed(1) ?? '—'}
+                          </span>
+                          <span className="text-base font-bold text-brand-700">
+                            {optimizationResult.recommendedSummary.minFinal?.toFixed(1) ?? '—'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          {debouncedTargets.targetMin !== null
+                            ? `Target: ${debouncedTargets.targetMin}`
+                            : 'Batas bawah hasil konversi'}
+                        </div>
+                      </div>
 
-                  <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-500">
-                      Murid Turun &lt; -2
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Nilai Akhir · Tertinggi
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.maxFinal?.toFixed(1) ?? '—'}
+                          </span>
+                          <span className="text-base font-bold text-brand-700">
+                            {optimizationResult.recommendedSummary.maxFinal?.toFixed(1) ?? '—'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          {debouncedTargets.targetMax !== null
+                            ? `Target: ${debouncedTargets.targetMax}`
+                            : 'Batas atas hasil konversi'}
+                        </div>
+                      </div>
                     </div>
-                    <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
-                      <span className="text-xs text-slate-400 line-through">
-                        {optimizationResult.currentSummary.violationCount}
-                      </span>
-                      <span
-                        className={`text-base font-bold ${
-                          optimizationResult.recommendedSummary.violationCount === 0
-                            ? 'text-emerald-700'
-                            : 'text-red-600'
-                        }`}
-                      >
-                        {optimizationResult.recommendedSummary.violationCount} murid
-                      </span>
+                  )}
+
+                  {optimizationResult.recommendedSummary.evaluatedCount > 0 && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Rata-rata |Selisih| ke 0
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
+                          </span>
+                          <span className="text-base font-bold text-brand-700">
+                            {optimizationResult.recommendedSummary.meanAbsSelisih?.toFixed(2) ?? '—'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          Rata-rata selisih:{' '}
+                          {optimizationResult.recommendedSummary.avgSelisih !== null
+                            ? `${optimizationResult.recommendedSummary.avgSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.avgSelisih.toFixed(2)}`
+                            : '—'}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Selisih Terendah
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.minSelisih !== null
+                              ? optimizationResult.currentSummary.minSelisih.toFixed(1)
+                              : '—'}
+                          </span>
+                          <span
+                            className={`text-base font-bold ${
+                              (optimizationResult.recommendedSummary.minSelisih ?? 0) >= -2
+                                ? 'text-emerald-700'
+                                : 'text-red-600'
+                            }`}
+                          >
+                            {optimizationResult.recommendedSummary.minSelisih !== null
+                              ? `${optimizationResult.recommendedSummary.minSelisih > 0 ? '+' : ''}${optimizationResult.recommendedSummary.minSelisih.toFixed(1)}`
+                              : '—'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          Batas aman minimal: -2.0
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Murid Turun &lt; -2
+                        </div>
+                        <div className="mt-1 flex items-baseline gap-2 font-mono tabular-nums">
+                          <span className="text-xs text-slate-400 line-through">
+                            {optimizationResult.currentSummary.violationCount}
+                          </span>
+                          <span
+                            className={`text-base font-bold ${
+                              optimizationResult.recommendedSummary.violationCount === 0
+                                ? 'text-emerald-700'
+                                : 'text-red-600'
+                            }`}
+                          >
+                            {optimizationResult.recommendedSummary.violationCount} murid
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-slate-400">
+                          Dari {optimizationResult.recommendedSummary.evaluatedCount} murid terevaluasi
+                        </div>
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-[10px] text-slate-400">
-                      Dari {optimizationResult.recommendedSummary.evaluatedCount} murid terevaluasi
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
 
