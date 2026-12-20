@@ -3,11 +3,17 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   IdCard,
   Lightbulb,
+  Lock,
+  LockOpen,
   Plus,
   Redo2,
   School,
@@ -65,6 +71,11 @@ interface GradeBookViewProps {
   redoCount: number;
   onUndo: () => void;
   onRedo: () => void;
+  scoresLocked?: boolean;
+  lockPasswordConfigured?: boolean;
+  onLockScores?: () => Promise<void>;
+  onUnlockScores?: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  onOpenSettingsClick?: () => void;
 }
 
 export const GradeBookView: React.FC<GradeBookViewProps> = ({
@@ -87,9 +98,15 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   redoCount,
   onUndo,
   onRedo,
+  scoresLocked = false,
+  lockPasswordConfigured = false,
+  onLockScores,
+  onUnlockScores,
+  onOpenSettingsClick,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterNeedsFix, setFilterNeedsFix] = useState(false);
+  const [copiedFinalScores, setCopiedFinalScores] = useState(false);
   const [showConvertedSub, setShowConvertedSub] = useState(true);
   const [showNisColumn, setShowNisColumn] = useState(true);
   const [showClassColumn, setShowClassColumn] = useState(true);
@@ -102,6 +119,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     key: string;
     label: string;
   } | null>(null);
+  const [showUnlockModal, setShowUnlockModal] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [showUnlockPwText, setShowUnlockPwText] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isTogglingLock, setIsTogglingLock] = useState(false);
+  const [showNeedLockPwModal, setShowNeedLockPwModal] = useState(false);
 
   const activeScope = getGradeRegressionScope(config, selectedGrade);
   const [showRecommendModal, setShowRecommendModal] = useState(false);
@@ -191,16 +214,81 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   }, [parsedTargetAvg, parsedTargetMin, parsedTargetMax]);
 
   useEffect(() => {
-    if (!pendingDeleteUh && !showRecommendModal) return;
+    if (!copiedFinalScores) return;
+    const timer = window.setTimeout(() => setCopiedFinalScores(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedFinalScores]);
+
+  useEffect(() => {
+    if (
+      !pendingDeleteUh &&
+      !showRecommendModal &&
+      !showUnlockModal &&
+      !showNeedLockPwModal
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (pendingDeleteUh) setPendingDeleteUh(null);
         if (showRecommendModal) setShowRecommendModal(false);
+        if (showUnlockModal && !isTogglingLock) setShowUnlockModal(false);
+        if (showNeedLockPwModal) setShowNeedLockPwModal(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeleteUh, showRecommendModal]);
+  }, [
+    pendingDeleteUh,
+    showRecommendModal,
+    showUnlockModal,
+    showNeedLockPwModal,
+    isTogglingLock,
+  ]);
+
+  const handleLockButtonClick = async () => {
+    if (isTogglingLock) return;
+    if (scoresLocked) {
+      setUnlockPassword('');
+      setUnlockError(null);
+      setShowUnlockPwText(false);
+      setShowUnlockModal(true);
+      return;
+    }
+    if (!lockPasswordConfigured) {
+      setShowNeedLockPwModal(true);
+      return;
+    }
+    if (!onLockScores) return;
+    setIsTogglingLock(true);
+    try {
+      await onLockScores();
+    } finally {
+      setIsTogglingLock(false);
+    }
+  };
+
+  const handleSubmitUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUnlockScores) return;
+    if (!unlockPassword) {
+      setUnlockError('Masukkan password kunci terlebih dahulu.');
+      return;
+    }
+    setUnlockError(null);
+    setIsTogglingLock(true);
+    try {
+      const res = await onUnlockScores(unlockPassword);
+      if (res.ok) {
+        setUnlockPassword('');
+        setShowUnlockModal(false);
+      } else {
+        setUnlockError(res.error || 'Password kunci salah.');
+      }
+    } finally {
+      setIsTogglingLock(false);
+    }
+  };
 
   // Double-click inline editing state for UH column titles
   const [editingUhKey, setEditingUhKey] = useState<string | null>(null);
@@ -293,6 +381,48 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
       );
     });
   }, [computedRows, searchQuery, filterNeedsFix]);
+
+  const handleCopyFinalScores = async () => {
+    const decimals =
+      config.roundingMode && config.roundingMode !== 'none'
+        ? config.roundingDecimals ?? 0
+        : 1;
+    const text = filteredRows
+      .map((row) =>
+        row.nilaiAkhir === null ? '' : formatScore(row.nilaiAkhir, decimals)
+      )
+      .join('\n');
+
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (!ok) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(textarea);
+    }
+
+    if (ok) {
+      setCopiedFinalScores(true);
+    }
+  };
 
   const summaryStats = useMemo(() => {
     const finalValues = filteredRows
@@ -743,13 +873,15 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
             BUKU NILAI
           </h1>
-          <div className="flex items-center gap-1" role="group" aria-label="Riwayat perubahan">
+          <div className="flex items-center gap-1" role="group" aria-label="Riwayat dan kunci nilai">
             <button
               type="button"
               onClick={onUndo}
-              disabled={!canUndo}
+              disabled={!canUndo || scoresLocked}
               title={
-                canUndo
+                scoresLocked
+                  ? 'Perubahan nilai sedang dikunci'
+                  : canUndo
                   ? `Undo (${undoCount}/5) · Ctrl+Z`
                   : 'Tidak ada perubahan untuk dibatalkan'
               }
@@ -761,9 +893,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             <button
               type="button"
               onClick={onRedo}
-              disabled={!canRedo}
+              disabled={!canRedo || scoresLocked}
               title={
-                canRedo
+                scoresLocked
+                  ? 'Perubahan nilai sedang dikunci'
+                  : canRedo
                   ? `Redo (${redoCount}/5) · Ctrl+Y`
                   : 'Tidak ada perubahan untuk diulang'
               }
@@ -771,6 +905,33 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-white disabled:hover:text-slate-600 shrink-0"
             >
               <Redo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleLockButtonClick}
+              disabled={isTogglingLock}
+              aria-pressed={scoresLocked}
+              title={
+                scoresLocked
+                  ? 'Perubahan nilai terkunci · Klik untuk membuka'
+                  : 'Kunci perubahan nilai'
+              }
+              aria-label={
+                scoresLocked
+                  ? 'Buka kunci perubahan nilai'
+                  : 'Kunci perubahan nilai'
+              }
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-50 shrink-0 ${
+                scoresLocked
+                  ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700'
+              }`}
+            >
+              {scoresLocked ? (
+                <Lock className="h-4 w-4" />
+              ) : (
+                <LockOpen className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>
@@ -1056,8 +1217,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   },
                 }))
               }
-              disabled={(config.uhCountByGrade?.[selectedGrade] ?? 3) >= 12}
-              title={`Tambah kolom nilai UH (Kelas ${selectedGrade})`}
+              disabled={
+                scoresLocked || (config.uhCountByGrade?.[selectedGrade] ?? 3) >= 12
+              }
+              title={
+                scoresLocked
+                  ? 'Perubahan nilai sedang dikunci'
+                  : `Tambah kolom nilai UH (Kelas ${selectedGrade})`
+              }
               aria-label="Tambah kolom nilai UH"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-40 shrink-0"
             >
@@ -1523,6 +1690,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                             {isUh && (
                               <button
                                 type="button"
+                                disabled={scoresLocked}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setPendingDeleteUh({
@@ -1532,9 +1700,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                   });
                                 }}
                                 onDoubleClick={(e) => e.stopPropagation()}
-                                title={`Hapus kolom ${col.shortLabel} beserta nilainya`}
+                                title={
+                                  scoresLocked
+                                    ? 'Perubahan nilai sedang dikunci'
+                                    : `Hapus kolom ${col.shortLabel} beserta nilainya`
+                                }
                                 aria-label={`Hapus kolom ${col.shortLabel}`}
-                                className="rounded p-1 text-slate-400 transition-colors hover:bg-red-100 hover:text-red-600"
+                                className="rounded p-1 text-slate-400 transition-colors hover:bg-red-100 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1544,6 +1716,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                             </span>
                             <button
                               type="button"
+                              disabled={scoresLocked}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setPasteTargetCol({
@@ -1552,9 +1725,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 });
                               }}
                               onDoubleClick={(e) => e.stopPropagation()}
-                              title={`Salin nilai ${col.shortLabel} dari Excel`}
+                              title={
+                                scoresLocked
+                                  ? 'Perubahan nilai sedang dikunci'
+                                  : `Salin nilai ${col.shortLabel} dari Excel`
+                              }
                               aria-label={`Salin nilai ${col.shortLabel} dari Excel`}
-                              className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700"
+                              className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400"
                             >
                               <FileSpreadsheet className="h-3.5 w-3.5" />
                             </button>
@@ -1565,22 +1742,54 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   })}
 
                   <th className="border-l border-slate-200 bg-brand-50 px-3 py-3 text-right text-brand-900 whitespace-nowrap">
-                    Nilai Akhir
+                    <div className="inline-flex items-center justify-end gap-1">
+                      <span>Nilai Akhir</span>
+                      <button
+                        type="button"
+                        onClick={handleCopyFinalScores}
+                        title={
+                          copiedFinalScores
+                            ? 'Nilai Akhir tersalin'
+                            : 'Salin semua Nilai Akhir'
+                        }
+                        aria-label={
+                          copiedFinalScores
+                            ? 'Nilai Akhir tersalin'
+                            : 'Salin semua Nilai Akhir'
+                        }
+                        className={`rounded p-1 transition-colors ${
+                          copiedFinalScores
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'text-brand-700/70 hover:bg-brand-100 hover:text-brand-800'
+                        }`}
+                      >
+                        {copiedFinalScores ? (
+                          <Check className="h-3.5 w-3.5" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </th>
                   <th className="bg-[#F1F4F8] px-2.5 py-3 text-right text-slate-700 whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1">
                       <span>Nilai Sebelumnya</span>
                       <button
                         type="button"
+                        disabled={scoresLocked}
                         onClick={() =>
                           setPasteTargetCol({
                             key: 'NILAI_SEBELUMNYA',
                             label: 'Nilai Sebelumnya',
                           })
                         }
-                        title="Salin Nilai Sebelumnya dari Excel"
+                        title={
+                          scoresLocked
+                            ? 'Perubahan nilai sedang dikunci'
+                            : 'Salin Nilai Sebelumnya dari Excel'
+                        }
                         aria-label="Salin Nilai Sebelumnya dari Excel"
-                        className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700"
+                        className="rounded p-1 text-slate-400 transition-colors hover:bg-brand-100 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400"
                       >
                         <FileSpreadsheet className="h-3.5 w-3.5" />
                       </button>
@@ -1666,11 +1875,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           >
                             <ScoreCellInput
                               value={rawVal}
+                              disabled={scoresLocked}
                               onChange={(val) =>
                                 onUpdateScore(row.student.id, col.key, val)
                               }
                               ariaLabel={`Nilai ${col.shortLabel} untuk ${row.student.name}`}
-                              className="w-full rounded-md border border-transparent bg-[#F8FAFC] px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10"
+                              className="w-full rounded-md border border-transparent bg-[#F8FAFC] px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10 disabled:cursor-not-allowed disabled:bg-slate-100/70 disabled:text-slate-500 disabled:hover:border-transparent"
                             />
                             {showConvertedSub &&
                               bounds.enabled &&
@@ -1707,11 +1917,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                       <td className="bg-[#F8FAFC]/80 px-2 py-2 text-right align-middle whitespace-nowrap">
                         <ScoreCellInput
                           value={row.student.scores['NILAI_SEBELUMNYA'] ?? null}
+                          disabled={scoresLocked}
                           onChange={(val) =>
                             onUpdateScore(row.student.id, 'NILAI_SEBELUMNYA', val)
                           }
                           ariaLabel={`Nilai Sebelumnya untuk ${row.student.name}`}
-                          className="w-full rounded-md border border-transparent bg-white/90 px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10"
+                          className="w-full rounded-md border border-transparent bg-white/90 px-2 py-1 text-right font-mono text-sm tabular-nums text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/10 disabled:cursor-not-allowed disabled:bg-slate-100/70 disabled:text-slate-500 disabled:hover:border-transparent"
                         />
                       </td>
 
@@ -2383,6 +2594,157 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               >
                 Terapkan Rekomendasi
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Buka Kunci Perubahan Nilai */}
+      {showUnlockModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!isTogglingLock) setShowUnlockModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="unlock-scores-title"
+            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-amber-600" />
+                <h3
+                  id="unlock-scores-title"
+                  className="text-base font-semibold text-slate-900"
+                >
+                  Buka Kunci Nilai
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isTogglingLock}
+                onClick={() => setShowUnlockModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500">
+              Masukkan password kunci untuk membuka kembali perubahan nilai.
+              Aktivitas ini akan tercatat di menu History.
+            </p>
+            <form onSubmit={handleSubmitUnlock} className="mt-4 space-y-3">
+              <div className="relative">
+                <input
+                  type={showUnlockPwText ? 'text' : 'password'}
+                  autoFocus
+                  autoComplete="off"
+                  value={unlockPassword}
+                  onChange={(e) => {
+                    setUnlockPassword(e.target.value);
+                    setUnlockError(null);
+                  }}
+                  placeholder="Password kunci nilai"
+                  aria-label="Password kunci nilai"
+                  className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] py-2 pr-10 pl-3 text-sm text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockPwText((v) => !v)}
+                  className="absolute inset-y-0 right-0 flex items-center px-3 text-slate-400 hover:text-slate-700"
+                  aria-label={
+                    showUnlockPwText
+                      ? 'Sembunyikan password'
+                      : 'Lihat password'
+                  }
+                >
+                  {showUnlockPwText ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+              {unlockError && (
+                <div className="flex items-center gap-1.5 text-xs text-red-600">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{unlockError}</span>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isTogglingLock}
+                  onClick={() => setShowUnlockModal(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTogglingLock}
+                  className="rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:opacity-50"
+                >
+                  {isTogglingLock ? 'Memeriksa...' : 'Buka Kunci'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Password Kunci Belum Diatur */}
+      {showNeedLockPwModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+          onClick={() => setShowNeedLockPwModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="need-lock-pw-title"
+            className="w-full max-w-sm rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3
+              id="need-lock-pw-title"
+              className="text-base font-semibold text-slate-900"
+            >
+              Password Kunci Belum Diatur
+            </h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+              Untuk mengunci perubahan nilai, atur terlebih dahulu{' '}
+              <span className="font-medium text-slate-900">
+                Password Kunci Nilai
+              </span>{' '}
+              melalui menu <span className="font-medium">Setting Akun</span>{' '}
+              menggunakan akun utama (email/password).
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNeedLockPwModal(false)}
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+              >
+                Tutup
+              </button>
+              {onOpenSettingsClick && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNeedLockPwModal(false);
+                    onOpenSettingsClick();
+                  }}
+                  className="rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800"
+                >
+                  Buka Setting
+                </button>
+              )}
             </div>
           </div>
         </div>

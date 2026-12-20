@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, X } from 'lucide-react';
+import { AlertCircle, Lock, X } from 'lucide-react';
 import { AssessmentConfig, ClassRoom, Student } from '../types/academic';
 import { findDuplicateStudent, getAssessmentColumns } from '../utils/gradeMath';
 
@@ -18,6 +18,7 @@ interface StudentModalProps {
   config: AssessmentConfig;
   editingStudent: Student | null;
   defaultClassId: string;
+  scoresLocked?: boolean;
 }
 
 export const StudentModal: React.FC<StudentModalProps> = ({
@@ -29,6 +30,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   config,
   editingStudent,
   defaultClassId,
+  scoresLocked = false,
 }) => {
   const [nis, setNis] = useState('');
   const [name, setName] = useState('');
@@ -239,8 +241,15 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                 <span className="text-xs font-semibold text-slate-700">
                   Nilai Asli Komponen Penilaian (0–100)
                 </span>
-                <span className="text-xs text-slate-500">
-                  Opsional, bisa diisi langsung di tabel
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                  {scoresLocked ? (
+                    <>
+                      <Lock className="h-3 w-3 text-amber-600" />
+                      <span className="text-amber-700">Nilai sedang dikunci</span>
+                    </>
+                  ) : (
+                    'Opsional, bisa diisi langsung di tabel'
+                  )}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -252,6 +261,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                     <input
                       type="text"
                       inputMode="decimal"
+                      disabled={scoresLocked}
                       value={scores[col.key] ?? ''}
                       onChange={(e) => {
                         const clean = e.target.value
@@ -265,7 +275,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                         }
                       }}
                       placeholder="0–100"
-                      className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
+                      className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                     />
                   </div>
                 ))}
@@ -276,6 +286,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                   <input
                     type="text"
                     inputMode="decimal"
+                    disabled={scoresLocked}
                     value={scores['NILAI_SEBELUMNYA'] ?? ''}
                     onChange={(e) => {
                       const clean = e.target.value
@@ -292,7 +303,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                       }
                     }}
                     placeholder="0–100"
-                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
+                    className="w-full rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 font-mono text-sm tabular-nums text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
               </div>

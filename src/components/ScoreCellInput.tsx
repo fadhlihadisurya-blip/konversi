@@ -7,6 +7,7 @@ interface ScoreCellInputProps {
   placeholder?: string;
   className?: string;
   size?: number;
+  disabled?: boolean;
 }
 
 export const ScoreCellInput: React.FC<ScoreCellInputProps> = ({
@@ -16,6 +17,7 @@ export const ScoreCellInput: React.FC<ScoreCellInputProps> = ({
   placeholder = '-',
   className = '',
   size = 5,
+  disabled = false,
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState(() =>
@@ -115,6 +117,8 @@ export const ScoreCellInput: React.FC<ScoreCellInputProps> = ({
       onKeyDown={handleKeyDown}
       aria-label={ariaLabel}
       placeholder={placeholder}
+      disabled={disabled}
+      readOnly={disabled}
       className={className}
     />
   );

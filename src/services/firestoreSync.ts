@@ -11,6 +11,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -37,9 +38,13 @@ import {
 } from '../data/seedData';
 import {
   AssessmentConfig,
+  ChangeLogAction,
+  ChangeLogEntry,
   ClassGender,
   ClassRoom,
   GradeLevel,
+  GradeLockConfig,
+  HistoryActor,
   RegressionBounds,
   RegressionGenderScope,
   RoundingMode,
@@ -48,7 +53,9 @@ import {
   UserAccountProfile,
   UserRole,
   UserSubjectRole,
+  WorkspaceMember,
 } from '../types/academic';
+import { hashLockPassword } from '../utils/lockCrypto';
 import {
   findDuplicateStudent,
   getDefaultBoundsForColumn,
@@ -517,6 +524,7 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
         : 'none',
     roundingDecimals:
       typeof data.roundingDecimals === 'number' ? data.roundingDecimals : 0,
+    scoresLocked: data.scoresLocked === true,
   };
 }
 
@@ -560,9 +568,22 @@ export async function ensureUserWorkspaceInitialized(
     handleFirestoreError(error, OperationType.GET, userPath);
   }
 
+  const normalizeProvisionedBy = (
+    val: unknown
+  ): 'superadmin' | 'self' | 'owner' => {
+    if (val === 'superadmin') return 'superadmin';
+    if (val === 'owner') return 'owner';
+    return 'self';
+  };
+
   if (userData && userData.active === false) {
     const disabledRole: UserRole =
       userData.role === 'superadmin' ? 'superadmin' : 'guru';
+    const disabledOwnerId =
+      typeof userData.workspaceOwnerId === 'string' &&
+      userData.workspaceOwnerId.trim()
+        ? userData.workspaceOwnerId.trim()
+        : undefined;
     return {
       profile: {
         uid,
@@ -571,11 +592,61 @@ export async function ensureUserWorkspaceInitialized(
         displayName: String(userData.displayName ?? defaultDisplayName),
         role: disabledRole,
         subjectRole: normalizeUserSubjectRole(userData.subjectRole, disabledRole),
-        provisionedBy:
-          userData.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+        provisionedBy: normalizeProvisionedBy(userData.provisionedBy),
+        ...(disabledOwnerId ? { workspaceOwnerId: disabledOwnerId } : {}),
         active: false,
       },
       disabled: true,
+    };
+  }
+
+  // Co-teacher account sharing a workspace owner's subject data
+  if (
+    userData &&
+    typeof userData.workspaceOwnerId === 'string' &&
+    userData.workspaceOwnerId.trim()
+  ) {
+    const ownerUid = userData.workspaceOwnerId.trim();
+    const memberPath = `users/${ownerUid}/members/${uid}`;
+    let memberActive = false;
+    let memberSubject = normalizeUserSubjectRole(userData.subjectRole, 'guru');
+    try {
+      const memberSnap = await getDoc(doc(db, 'users', ownerUid, 'members', uid));
+      if (memberSnap.exists()) {
+        const mData = memberSnap.data();
+        memberActive = mData.active === true;
+        if (typeof mData.subjectRole === 'string' && mData.subjectRole.trim()) {
+          memberSubject = normalizeUserSubjectRole(mData.subjectRole, 'guru');
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, memberPath);
+    }
+
+    const resolvedDisplayName = clampString(
+      String(userData.displayName || defaultDisplayName),
+      defaultDisplayName,
+      120
+    );
+    const resolvedUsername = sanitizeUsername(
+      String(userData.username ?? derivedUsername)
+    );
+
+    const collabProfile: UserAccountProfile = {
+      uid,
+      username: resolvedUsername,
+      email: safeEmail,
+      displayName: resolvedDisplayName,
+      role: 'guru',
+      subjectRole: memberSubject,
+      provisionedBy: normalizeProvisionedBy(userData.provisionedBy),
+      workspaceOwnerId: ownerUid,
+      active: memberActive,
+    };
+
+    return {
+      profile: collabProfile,
+      disabled: !memberActive,
     };
   }
 
@@ -609,8 +680,8 @@ export async function ensureUserWorkspaceInitialized(
       resolvedRole
     );
 
-    const resolvedProvisionedBy: 'superadmin' | 'self' =
-      userData.provisionedBy === 'superadmin' ? 'superadmin' : 'self';
+    const resolvedProvisionedBy: 'superadmin' | 'self' | 'owner' =
+      normalizeProvisionedBy(userData.provisionedBy);
 
     const resolvedDisplayName = clampString(
       String(userData.displayName || defaultDisplayName),
@@ -1011,6 +1082,11 @@ export function subscribeAllUsers(
         const data = d.data();
         const role: UserRole =
           data.role === 'superadmin' ? 'superadmin' : 'guru';
+        const workspaceOwnerId =
+          typeof data.workspaceOwnerId === 'string' &&
+          data.workspaceOwnerId.trim()
+            ? data.workspaceOwnerId.trim()
+            : undefined;
         return {
           uid: String(data.uid ?? d.id),
           username: String(data.username ?? ''),
@@ -1019,7 +1095,12 @@ export function subscribeAllUsers(
           role,
           subjectRole: normalizeUserSubjectRole(data.subjectRole, role),
           provisionedBy:
-            data.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+            data.provisionedBy === 'superadmin'
+              ? 'superadmin'
+              : data.provisionedBy === 'owner'
+              ? 'owner'
+              : 'self',
+          ...(workspaceOwnerId ? { workspaceOwnerId } : {}),
           active: data.active !== false,
           createdAt: timestampToIso(data.createdAt),
         };
@@ -1140,6 +1221,11 @@ export function subscribeUserProfile(
       const data = snapshot.data();
       const role: UserRole =
         data.role === 'superadmin' ? 'superadmin' : 'guru';
+      const workspaceOwnerId =
+        typeof data.workspaceOwnerId === 'string' &&
+        data.workspaceOwnerId.trim()
+          ? data.workspaceOwnerId.trim()
+          : undefined;
       const profile: UserAccountProfile = {
         uid: String(data.uid ?? uid),
         username: String(data.username ?? ''),
@@ -1148,7 +1234,12 @@ export function subscribeUserProfile(
         role,
         subjectRole: normalizeUserSubjectRole(data.subjectRole, role),
         provisionedBy:
-          data.provisionedBy === 'superadmin' ? 'superadmin' : 'self',
+          data.provisionedBy === 'superadmin'
+            ? 'superadmin'
+            : data.provisionedBy === 'owner'
+            ? 'owner'
+            : 'self',
+        ...(workspaceOwnerId ? { workspaceOwnerId } : {}),
         active: data.active !== false,
         createdAt: timestampToIso(data.createdAt),
       };
@@ -1162,6 +1253,168 @@ export function subscribeUserProfile(
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
+}
+
+export function subscribeMemberAccess(
+  ownerUid: string,
+  memberUid: string,
+  onRevoked: () => void,
+  onSubjectUpdated?: (subjectRole: string) => void
+): Unsubscribe {
+  const path = `users/${ownerUid}/members/${memberUid}`;
+  return onSnapshot(
+    doc(db, 'users', ownerUid, 'members', memberUid),
+    (snapshot) => {
+      if (!snapshot.exists() || snapshot.data().active !== true) {
+        onRevoked();
+        return;
+      }
+      const nextSubj = snapshot.data().subjectRole;
+      if (onSubjectUpdated && typeof nextSubj === 'string' && nextSubj.trim()) {
+        onSubjectUpdated(nextSubj.trim());
+      }
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export function subscribeWorkspaceMembers(
+  ownerUid: string,
+  onMembers: (members: WorkspaceMember[]) => void
+): Unsubscribe {
+  const path = `users/${ownerUid}/members`;
+  const membersQuery = query(
+    collection(db, 'users', ownerUid, 'members'),
+    where('ownerId', '==', ownerUid),
+    limit(50)
+  );
+  return onSnapshot(
+    membersQuery,
+    (snapshot) => {
+      const list: WorkspaceMember[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid ?? d.id),
+          ownerId: String(data.ownerId ?? ownerUid),
+          username: String(data.username ?? ''),
+          displayName: String(data.displayName ?? ''),
+          role: 'member',
+          subjectRole: String(data.subjectRole ?? 'Matematika'),
+          active: data.active !== false,
+          createdAt: timestampToIso(data.createdAt),
+        };
+      });
+      list.sort((a, b) => a.displayName.localeCompare(b.displayName, 'id'));
+      onMembers(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function provisionWorkspaceMember(input: {
+  ownerUid: string;
+  ownerSubjectRole: string;
+  displayName: string;
+  username: string;
+  password: string;
+}): Promise<WorkspaceMember> {
+  const cleanUsername = sanitizeUsername(input.username);
+  if (cleanUsername.length < 3 || cleanUsername.length > 64) {
+    throw new Error(
+      'Username harus 3–64 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+    );
+  }
+  const cleanDisplayName = clampString(input.displayName, cleanUsername, 120);
+  const cleanEmail = `${cleanUsername}@${USERNAME_AUTH_DOMAIN}`;
+  const cleanSubjectRole = normalizeTeacherSubjectRole(input.ownerSubjectRole);
+
+  const newUid = await createSecondaryAuthAccount(cleanEmail, input.password);
+  const batchPath = `users/${newUid}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', newUid), {
+      uid: newUid,
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: cleanDisplayName,
+      role: 'guru',
+      subjectRole: cleanSubjectRole,
+      provisionedBy: 'owner',
+      workspaceOwnerId: input.ownerUid,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'users', input.ownerUid, 'members', newUid), {
+      uid: newUid,
+      ownerId: input.ownerUid,
+      username: cleanUsername,
+      displayName: cleanDisplayName,
+      role: 'member',
+      subjectRole: cleanSubjectRole,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, batchPath);
+  }
+
+  return {
+    uid: newUid,
+    ownerId: input.ownerUid,
+    username: cleanUsername,
+    displayName: cleanDisplayName,
+    role: 'member',
+    subjectRole: cleanSubjectRole,
+    active: true,
+  };
+}
+
+export async function toggleWorkspaceMemberActive(
+  ownerUid: string,
+  memberUid: string,
+  active: boolean
+): Promise<void> {
+  const path = `users/${ownerUid}/members/${memberUid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', ownerUid, 'members', memberUid), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', memberUid), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeWorkspaceMember(
+  ownerUid: string,
+  memberUid: string
+): Promise<void> {
+  const path = `users/${ownerUid}/members/${memberUid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', ownerUid, 'members', memberUid));
+    batch.update(doc(db, 'users', memberUid), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function updateOwnProfileName(
@@ -1224,6 +1477,36 @@ export async function updateOwnSubjectAndClasses(
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `users/${uid}/classes`);
       }
+    }
+  }
+
+  // Keep shared co-teacher member docs synchronized with the owner's subject
+  if (resolvedSubject !== 'Superadmin') {
+    try {
+      const membersSnap = await getDocs(
+        query(
+          collection(db, 'users', uid, 'members'),
+          where('ownerId', '==', uid),
+          limit(50)
+        )
+      );
+      if (!membersSnap.empty) {
+        const batch = writeBatch(db);
+        for (const d of membersSnap.docs) {
+          batch.update(doc(db, 'users', uid, 'members', d.id), {
+            subjectRole: resolvedSubject,
+            updatedAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', d.id), {
+            subjectRole: resolvedSubject,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (error) {
+      // Ignore permission/no-member edge cases for collaborator accounts
+      console.warn('Could not sync subject to workspace members:', error);
     }
   }
 
@@ -1622,4 +1905,195 @@ export async function applyExcelImportToFirestore(
     uid,
     updatedStudents.map((s) => ({ studentId: s.id, scores: s.scores }))
   );
+}
+
+const ALLOWED_CHANGE_LOG_ACTIONS = new Set<ChangeLogAction>([
+  'score_update',
+  'bulk_score',
+  'config_update',
+  'uh_delete',
+  'student_create',
+  'student_update',
+  'student_delete',
+  'student_bulk_add',
+  'class_create',
+  'class_update',
+  'class_delete',
+  'undo',
+  'redo',
+  'member_add',
+  'member_toggle',
+  'member_remove',
+  'subject_update',
+  'scores_lock',
+  'scores_unlock',
+  'lock_password_update',
+]);
+
+export const MAX_VISIBLE_HISTORY_LOGS = 20;
+
+export async function logWorkspaceChange(
+  workspaceUid: string,
+  actor: HistoryActor,
+  entry: {
+    action: ChangeLogAction;
+    target: string;
+    summary: string;
+  }
+): Promise<void> {
+  const revTs = String(Math.max(0, 9999999999999 - Date.now())).padStart(
+    13,
+    '0'
+  );
+  const rand = Math.random().toString(36).slice(2, 8);
+  const logId = sanitizeDocId(`log-${revTs}-${rand}`, 'log');
+  const path = `users/${workspaceUid}/history/${logId}`;
+  const cleanAction: ChangeLogAction = ALLOWED_CHANGE_LOG_ACTIONS.has(
+    entry.action
+  )
+    ? entry.action
+    : 'config_update';
+  const cleanRole: 'owner' | 'member' =
+    actor.uid === workspaceUid ? 'owner' : 'member';
+
+  try {
+    await setDoc(doc(db, 'users', workspaceUid, 'history', logId), {
+      id: logId,
+      ownerId: workspaceUid,
+      actorUid: sanitizeDocId(actor.uid, 'usr'),
+      actorName: clampString(actor.name, 'Pengguna', 120),
+      actorRole: cleanRole,
+      action: cleanAction,
+      target: clampString(entry.target, 'Data Nilai', 160),
+      summary: clampString(entry.summary, 'Perubahan disimpan', 320),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeWorkspaceHistory(
+  workspaceUid: string,
+  onLogs: (logs: ChangeLogEntry[]) => void
+): Unsubscribe {
+  const path = `users/${workspaceUid}/history`;
+  const historyQuery = query(
+    collection(db, 'users', workspaceUid, 'history'),
+    where('ownerId', '==', workspaceUid),
+    limit(MAX_VISIBLE_HISTORY_LOGS)
+  );
+  return onSnapshot(
+    historyQuery,
+    (snapshot) => {
+      const list: ChangeLogEntry[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        const rawAction = String(data.action ?? 'config_update') as ChangeLogAction;
+        return {
+          id: String(data.id ?? d.id),
+          ownerId: String(data.ownerId ?? workspaceUid),
+          actorUid: String(data.actorUid ?? ''),
+          actorName: String(data.actorName ?? 'Pengguna'),
+          actorRole: data.actorRole === 'member' ? 'member' : 'owner',
+          action: ALLOWED_CHANGE_LOG_ACTIONS.has(rawAction)
+            ? rawAction
+            : 'config_update',
+          target: String(data.target ?? 'Data Nilai'),
+          summary: String(data.summary ?? ''),
+          createdAt: timestampToIso(data.createdAt),
+        };
+      });
+      list.sort((a, b) => {
+        const timeDiff = b.createdAt.localeCompare(a.createdAt);
+        if (timeDiff !== 0) return timeDiff;
+        return a.id.localeCompare(b.id);
+      });
+      onLogs(list.slice(0, MAX_VISIBLE_HISTORY_LOGS));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function setScoresLockedDoc(
+  workspaceUid: string,
+  scoresLocked: boolean
+): Promise<void> {
+  const path = `users/${workspaceUid}/settings/assessment`;
+  try {
+    await updateDoc(doc(db, 'users', workspaceUid, 'settings', 'assessment'), {
+      scoresLocked,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeGradeLockConfig(
+  workspaceUid: string,
+  onLockConfig: (lockCfg: GradeLockConfig) => void
+): Unsubscribe {
+  const path = `users/${workspaceUid}/settings/lock`;
+  return onSnapshot(
+    doc(db, 'users', workspaceUid, 'settings', 'lock'),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onLockConfig({ configured: false });
+        return;
+      }
+      const data = snapshot.data();
+      const hash =
+        typeof data.lockPasswordHash === 'string' ? data.lockPasswordHash : '';
+      const salt =
+        typeof data.lockPasswordSalt === 'string' ? data.lockPasswordSalt : '';
+      const valid = /^[a-f0-9]{64}$/i.test(hash) && /^[a-f0-9]{32}$/i.test(salt);
+      onLockConfig(
+        valid
+          ? {
+              configured: true,
+              lockPasswordHash: hash,
+              lockPasswordSalt: salt,
+            }
+          : { configured: false }
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function saveGradeLockPassword(
+  ownerUid: string,
+  plainPassword: string
+): Promise<void> {
+  const path = `users/${ownerUid}/settings/lock`;
+  const { hash, salt } = await hashLockPassword(plainPassword);
+  const lockRef = doc(db, 'users', ownerUid, 'settings', 'lock');
+  try {
+    const existingSnap = await getDoc(lockRef);
+    if (existingSnap.exists()) {
+      await updateDoc(lockRef, {
+        lockPasswordHash: hash,
+        lockPasswordSalt: salt,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(lockRef, {
+        ownerId: ownerUid,
+        lockPasswordHash: hash,
+        lockPasswordSalt: salt,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      path
+    );
+  }
 }

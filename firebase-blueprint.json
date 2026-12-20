@@ -46,9 +46,16 @@
         },
         "provisionedBy": {
           "type": "string",
-          "enum": ["superadmin", "self"],
+          "enum": ["superadmin", "self", "owner"],
           "maxLength": 20,
-          "description": "Indicates whether the account was provisioned by superadmin or self."
+          "description": "Indicates whether the account was provisioned by superadmin, self, or a workspace owner."
+        },
+        "workspaceOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional parent workspace owner UID for co-teacher accounts sharing the same subject data."
         },
         "active": {
           "type": "boolean",
@@ -173,6 +180,10 @@
         "roundingDecimals": {
           "type": "number",
           "description": "Decimal places for rounding (0..2)."
+        },
+        "scoresLocked": {
+          "type": "boolean",
+          "description": "Whether editing student scores is currently locked."
         },
         "createdAt": {
           "type": "string",
@@ -337,6 +348,217 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Co-teacher membership record linking a username/password account to a workspace owner's subject data.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Co-teacher Firebase Auth UID matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner Firebase Auth UID."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9._\\-]+$",
+          "description": "Login username for the co-teacher account."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the co-teacher."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["member"],
+          "maxLength": 20,
+          "description": "Membership role within the shared workspace."
+        },
+        "subjectRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Subject shared with the workspace owner."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this co-teacher currently has access to the shared workspace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when membership was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when membership was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "ownerId",
+        "username",
+        "displayName",
+        "role",
+        "subjectRole",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChangeLog": {
+      "title": "ChangeLog",
+      "description": "Immutable audit history record tracking the latest workspace edits, actor identity, and timestamp.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reverse-chronological change log document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner Firebase Auth UID."
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated UID of the user who performed the change."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name or identifier of the user who made the change."
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["owner", "member"],
+          "maxLength": 20,
+          "description": "Whether the change was made by the workspace owner or a co-teacher."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "score_update",
+            "bulk_score",
+            "config_update",
+            "uh_delete",
+            "student_create",
+            "student_update",
+            "student_delete",
+            "student_bulk_add",
+            "class_create",
+            "class_update",
+            "class_delete",
+            "undo",
+            "redo",
+            "member_add",
+            "member_toggle",
+            "member_remove",
+            "subject_update",
+            "scores_lock",
+            "scores_unlock",
+            "lock_password_update"
+          ],
+          "maxLength": 40,
+          "description": "Categorized change event type."
+        },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Affected student, class, column, or setting label."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320,
+          "description": "Concise human-readable description of the change."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the change occurred."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "action",
+        "target",
+        "summary",
+        "createdAt"
+      ]
+    },
+    "GradeLockConfig": {
+      "title": "GradeLockConfig",
+      "description": "Salted PBKDF2-SHA256 hash of the workspace grade lock password stored at settings/lock (owner write-only).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner Firebase Auth UID."
+        },
+        "lockPasswordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Hex-encoded PBKDF2-SHA256 derived key hash."
+        },
+        "lockPasswordSalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "Hex-encoded random salt."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when lock password was first configured."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when lock password was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "lockPasswordHash",
+        "lockPasswordSalt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -346,19 +568,27 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Authenticated teacher/superadmin profile document (PII isolated to owner & superadmin)."
+      "description": "Authenticated teacher/superadmin profile document (PII isolated to owner, workspace owner & superadmin)."
+    },
+    "/users/{userId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Co-teachers granted shared access to the workspace owner's subject data."
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AssessmentConfig" },
-      "description": "Teacher assessment configuration document (settingId == 'assessment')."
+      "description": "Teacher assessment configuration ('assessment') and salted grade lock password hash ('lock')."
     },
     "/users/{userId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/ClassRoom" },
-      "description": "Classes managed by the teacher."
+      "description": "Classes managed by the teacher and workspace members."
     },
     "/users/{userId}/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
-      "description": "Students and scores managed by the teacher."
+      "description": "Students and scores managed by the teacher and workspace members."
+    },
+    "/users/{userId}/history/{logId}": {
+      "schema": { "$ref": "#/entities/ChangeLog" },
+      "description": "Immutable workspace change history log (latest 20 queried) shared by the owner and active co-teachers."
     }
   }
 }

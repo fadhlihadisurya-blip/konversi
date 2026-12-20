@@ -41,6 +41,42 @@ service cloud.firestore {
         && existing().ownerId == request.auth.uid;
     }
 
+    function isWorkspaceOwner(ownerUid) {
+      return isOwner(ownerUid)
+        && (
+          !exists(/databases/$(database)/documents/users/$(ownerUid))
+          || !('workspaceOwnerId' in get(/databases/$(database)/documents/users/$(ownerUid)).data)
+        );
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isOwner(workspaceId)
+        || (
+          isSignedIn()
+          && isActiveAccount(request.auth.uid)
+          && exists(/databases/$(database)/documents/users/$(workspaceId)/members/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(workspaceId)/members/$(request.auth.uid)).data.active == true
+        );
+    }
+
+    function isWorkspaceMemberForList(workspaceId) {
+      return isSignedIn()
+        && existing().ownerId == workspaceId
+        && (
+          request.auth.uid == workspaceId
+          || (
+            exists(/databases/$(database)/documents/users/$(workspaceId)/members/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(workspaceId)/members/$(request.auth.uid)).data.active == true
+          )
+        );
+    }
+
+    function areScoresUnlocked(workspaceId) {
+      return !exists(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment)
+        || !('scoresLocked' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
+        || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLocked != true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -74,7 +110,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'username', 'email', 'displayName', 'role', 'subjectRole',
-          'provisionedBy', 'active', 'createdAt', 'updatedAt'
+          'provisionedBy', 'workspaceOwnerId', 'active', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && isValidId(data.uid)
@@ -95,10 +131,64 @@ service cloud.firestore {
         && data.subjectRole.size() <= 100
         && data.provisionedBy is string
         && data.provisionedBy.size() <= 20
-        && data.provisionedBy in ['superadmin', 'self']
+        && data.provisionedBy in ['superadmin', 'self', 'owner']
+        && (!('workspaceOwnerId' in data) || (data.workspaceOwnerId is string && isValidId(data.workspaceOwnerId)))
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, ownerUid, memberId) {
+      return data.keys().hasAll([
+          'uid', 'ownerId', 'username', 'displayName', 'role', 'subjectRole',
+          'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'ownerId', 'username', 'displayName', 'role', 'subjectRole',
+          'active', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == memberId
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == ownerUid
+        && data.uid != data.ownerId
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 64
+        && data.username.matches('^[a-z0-9._\\-]+$')
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.role is string
+        && data.role.size() <= 20
+        && data.role == 'member'
+        && data.subjectRole is string
+        && data.subjectRole.size() >= 1
+        && data.subjectRole.size() <= 100
+        && data.subjectRole != 'Superadmin'
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRegressionScopeMap(scopeMap) {
+      return scopeMap is map
+        && scopeMap.keys().hasAll(['10', '11', '12'])
+        && scopeMap.keys().hasOnly(['10', '11', '12'])
+        && scopeMap['10'] in ['all', 'Putra', 'Putri']
+        && scopeMap['11'] in ['all', 'Putra', 'Putri']
+        && scopeMap['12'] in ['all', 'Putra', 'Putri'];
+    }
+
+    function isValidRegressionByGradeMap(regMap) {
+      return regMap is map
+        && regMap.keys().hasAll(['10', '11', '12'])
+        && regMap.keys().hasOnly(['10', '11', '12'])
+        && regMap['10'] is map && regMap['10'].size() <= 20
+        && regMap['11'] is map && regMap['11'].size() <= 20
+        && regMap['12'] is map && regMap['12'].size() <= 20;
     }
 
     function isValidAssessmentConfig(data, userId) {
@@ -109,7 +199,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
-          'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
+          'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
+          'regressionByGradePutra', 'regressionByGradePutri',
+          'roundingMode', 'roundingDecimals', 'scoresLocked',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
@@ -135,25 +227,44 @@ service cloud.firestore {
         && data.uhTitlesByGrade['10'] is map && data.uhTitlesByGrade['10'].size() <= 15
         && data.uhTitlesByGrade['11'] is map && data.uhTitlesByGrade['11'].size() <= 15
         && data.uhTitlesByGrade['12'] is map && data.uhTitlesByGrade['12'].size() <= 15
-        && data.regressionByGrade is map
-        && data.regressionByGrade.keys().hasAll(['10', '11', '12'])
-        && data.regressionByGrade.keys().hasOnly(['10', '11', '12'])
-        && data.regressionByGrade['10'] is map && data.regressionByGrade['10'].size() <= 20
-        && data.regressionByGrade['11'] is map && data.regressionByGrade['11'].size() <= 20
-        && data.regressionByGrade['12'] is map && data.regressionByGrade['12'].size() <= 20
+        && isValidRegressionByGradeMap(data.regressionByGrade)
+        && (!('regressionScopeByGrade' in data) || isValidRegressionScopeMap(data.regressionScopeByGrade))
+        && (!('regressionByGradePutra' in data) || isValidRegressionByGradeMap(data.regressionByGradePutra))
+        && (!('regressionByGradePutri' in data) || isValidRegressionByGradeMap(data.regressionByGradePutri))
         && data.roundingMode is string
         && data.roundingMode.size() <= 16
         && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
         && data.roundingDecimals is int
         && data.roundingDecimals >= 0
         && data.roundingDecimals <= 2
+        && (!('scoresLocked' in data) || data.scoresLocked is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGradeLockConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'lockPasswordHash', 'lockPasswordSalt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'lockPasswordHash', 'lockPasswordSalt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.lockPasswordHash is string
+        && data.lockPasswordHash.size() == 64
+        && data.lockPasswordHash.matches('^[a-f0-9]{64}$')
+        && data.lockPasswordSalt is string
+        && data.lockPasswordSalt.size() == 32
+        && data.lockPasswordSalt.matches('^[a-f0-9]{32}$')
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidClassRoom(data, userId, classId) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
         && data.id is string
         && isValidId(data.id)
         && data.id == classId
@@ -163,6 +274,8 @@ service cloud.firestore {
         && data.name is string
         && data.name.size() >= 1
         && data.name.size() <= 80
+        && (!('baseName' in data) || (data.baseName is string && data.baseName.size() >= 1 && data.baseName.size() <= 60))
+        && (!('gender' in data) || (data.gender is string && data.gender.size() <= 10 && data.gender in ['Putra', 'Putri']))
         && data.grade is int
         && data.grade in [10, 11, 12]
         && data.subject is string
@@ -203,6 +316,49 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidChangeLog(data, userId, logId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'actorUid', 'actorName', 'actorRole',
+          'action', 'target', 'summary', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'actorUid', 'actorName', 'actorRole',
+          'action', 'target', 'summary', 'createdAt'
+        ])
+        && data.id is string
+        && isValidId(data.id)
+        && data.id == logId
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.actorUid is string
+        && isValidId(data.actorUid)
+        && data.actorName is string
+        && data.actorName.size() >= 1
+        && data.actorName.size() <= 120
+        && data.actorRole is string
+        && data.actorRole.size() <= 20
+        && data.actorRole in ['owner', 'member']
+        && data.action is string
+        && data.action.size() >= 1
+        && data.action.size() <= 40
+        && data.action in [
+          'score_update', 'bulk_score', 'config_update', 'uh_delete',
+          'student_create', 'student_update', 'student_delete', 'student_bulk_add',
+          'class_create', 'class_update', 'class_delete',
+          'undo', 'redo',
+          'member_add', 'member_toggle', 'member_remove',
+          'subject_update', 'scores_lock', 'scores_unlock', 'lock_password_update'
+        ]
+        && data.target is string
+        && data.target.size() >= 1
+        && data.target.size() <= 160
+        && data.summary is string
+        && data.summary.size() >= 1
+        && data.summary.size() <= 320
+        && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isSuperAdmin() || (isSignedIn() && request.auth.uid == adminId));
@@ -227,6 +383,11 @@ service cloud.firestore {
         && (
           (isSignedIn() && request.auth.uid == userId)
           || isSuperAdmin()
+          || (
+            isSignedIn()
+            && 'workspaceOwnerId' in existing()
+            && existing().workspaceOwnerId == request.auth.uid
+          )
         );
       allow list: if isBootstrappedSuperAdminEmail() && existing().role in ['superadmin', 'guru'];
       allow create: if isValidId(userId)
@@ -237,6 +398,7 @@ service cloud.firestore {
           // Tier 1: Superadmin provisioning a teacher or self profile
           (
             isSuperAdmin()
+            && !('workspaceOwnerId' in incoming())
             && (
               (userId == request.auth.uid && incoming().role == 'superadmin' && incoming().subjectRole == 'Superadmin')
               || (userId != request.auth.uid && incoming().role == 'guru' && incoming().provisionedBy == 'superadmin' && incoming().subjectRole != 'Superadmin')
@@ -247,10 +409,24 @@ service cloud.firestore {
           (
             isSignedIn()
             && request.auth.uid == userId
+            && !('workspaceOwnerId' in incoming())
             && incoming().role == 'guru'
             && incoming().subjectRole != 'Superadmin'
             && incoming().provisionedBy == 'self'
             && incoming().active == true
+          )
+          ||
+          // Tier 3: Workspace owner provisioning a co-teacher account for the same subject (atomic with members/{userId})
+          (
+            isWorkspaceOwner(request.auth.uid)
+            && userId != request.auth.uid
+            && 'workspaceOwnerId' in incoming()
+            && incoming().workspaceOwnerId == request.auth.uid
+            && incoming().role == 'guru'
+            && incoming().subjectRole != 'Superadmin'
+            && incoming().provisionedBy == 'owner'
+            && incoming().active == true
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/members/$(userId))
           )
         );
       allow update: if isValidId(userId)
@@ -259,9 +435,13 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Superadmin can manage teacher profile status/role/subjectRole/displayName or migrate legacy profile
+          // Tier 1: Superadmin can manage teacher profile status/role/subjectRole/displayName or migrate legacy profile
           (
             isSuperAdmin()
+            && (
+              ('workspaceOwnerId' in existing() && 'workspaceOwnerId' in incoming() && incoming().workspaceOwnerId == existing().workspaceOwnerId)
+              || (!('workspaceOwnerId' in existing()) && !('workspaceOwnerId' in incoming()))
+            )
             && (
               (
                 'provisionedBy' in existing() && 'subjectRole' in existing()
@@ -280,7 +460,23 @@ service cloud.firestore {
             )
           )
           ||
-          // Owner can update displayName/email/subjectRole (without escalating role/active/provisionedBy)
+          // Tier 2: Workspace owner managing their own co-teacher profile (status/name/subjectRole only)
+          (
+            isWorkspaceOwner(request.auth.uid)
+            && 'workspaceOwnerId' in existing()
+            && existing().workspaceOwnerId == request.auth.uid
+            && incoming().workspaceOwnerId == existing().workspaceOwnerId
+            && incoming().role == existing().role
+            && incoming().provisionedBy == existing().provisionedBy
+            && incoming().username == existing().username
+            && incoming().email == existing().email
+            && incoming().subjectRole != 'Superadmin'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'subjectRole', 'active', 'updatedAt'
+            ])
+          )
+          ||
+          // Tier 3: Owner can update displayName/email/subjectRole (without escalating role/active/provisionedBy/workspaceOwnerId)
           (
             isOwner(userId)
             && (
@@ -289,12 +485,17 @@ service cloud.firestore {
                 && incoming().role == existing().role
                 && incoming().provisionedBy == existing().provisionedBy
                 && incoming().active == existing().active
+                && (
+                  ('workspaceOwnerId' in existing() && 'workspaceOwnerId' in incoming() && incoming().workspaceOwnerId == existing().workspaceOwnerId)
+                  || (!('workspaceOwnerId' in existing()) && !('workspaceOwnerId' in incoming()))
+                )
                 && (incoming().role == 'superadmin' || incoming().subjectRole != 'Superadmin')
                 && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'subjectRole', 'updatedAt'])
               )
               ||
               (
                 (!('role' in existing()) || !('subjectRole' in existing()))
+                && !('workspaceOwnerId' in incoming())
                 && (
                   ('role' in existing() && incoming().role == existing().role)
                   || (!('role' in existing()) && incoming().role == 'guru')
@@ -316,47 +517,108 @@ service cloud.firestore {
         );
       allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
 
-      match /settings/{settingId} {
-        allow get: if isOwner(userId)
-          && isValidId(settingId)
-          && settingId == 'assessment'
-          && exists(/databases/$(database)/documents/users/$(userId));
-        allow list: if false;
-        allow create: if isOwner(userId)
-          && isValidId(settingId)
-          && settingId == 'assessment'
-          && isValidAssessmentConfig(incoming(), userId)
+      match /members/{memberId} {
+        allow get: if isValidId(userId)
+          && isValidId(memberId)
+          && (
+            isOwner(userId)
+            || (isSignedIn() && request.auth.uid == memberId)
+          );
+        allow list: if isOwnerForList(userId);
+        allow create: if isValidId(userId)
+          && isValidId(memberId)
+          && memberId != userId
+          && isWorkspaceOwner(userId)
+          && isValidWorkspaceMember(incoming(), userId, memberId)
+          && incoming().active == true
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && existsAfter(/databases/$(database)/documents/users/$(userId));
-        allow update: if isOwner(userId)
+          && existsAfter(/databases/$(database)/documents/users/$(memberId))
+          && getAfter(/databases/$(database)/documents/users/$(memberId)).data.workspaceOwnerId == userId;
+        allow update: if isValidId(userId)
+          && isValidId(memberId)
+          && isWorkspaceOwner(userId)
+          && isValidWorkspaceMember(incoming(), userId, memberId)
+          && incoming().uid == existing().uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().username == existing().username
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'subjectRole', 'active', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId)
+          && isValidId(memberId)
+          && isWorkspaceOwner(userId);
+      }
+
+      match /settings/{settingId} {
+        allow get: if isWorkspaceMember(userId)
           && isValidId(settingId)
-          && settingId == 'assessment'
-          && isValidAssessmentConfig(incoming(), userId)
+          && settingId in ['assessment', 'lock']
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isValidId(settingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              settingId == 'assessment'
+              && isOwner(userId)
+              && isValidAssessmentConfig(incoming(), userId)
+              && existsAfter(/databases/$(database)/documents/users/$(userId))
+            )
+            ||
+            (
+              settingId == 'lock'
+              && isWorkspaceOwner(userId)
+              && isValidGradeLockConfig(incoming(), userId)
+              && exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+        allow update: if isValidId(settingId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
-            'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
-            'updatedAt'
-          ]);
+          && (
+            (
+              settingId == 'assessment'
+              && isWorkspaceMember(userId)
+              && isValidAssessmentConfig(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
+                'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
+                'regressionByGradePutra', 'regressionByGradePutri',
+                'roundingMode', 'roundingDecimals', 'scoresLocked', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              settingId == 'lock'
+              && isWorkspaceOwner(userId)
+              && isValidGradeLockConfig(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'lockPasswordHash', 'lockPasswordSalt', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if false;
       }
 
       match /classes/{classId} {
-        allow get: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId)
           && isValidId(classId)
           && exists(/databases/$(database)/documents/users/$(userId));
-        allow list: if isOwnerForList(userId);
-        allow create: if isOwner(userId)
+        allow list: if isWorkspaceMemberForList(userId);
+        allow create: if isWorkspaceMember(userId)
           && isValidId(classId)
           && isValidClassRoom(incoming(), userId, classId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && existsAfter(/databases/$(database)/documents/users/$(userId));
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(classId)
           && isValidClassRoom(incoming(), userId, classId)
           && incoming().id == existing().id
@@ -364,25 +626,25 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'grade', 'subject', 'kkm', 'updatedAt']);
-        allow delete: if isOwner(userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'updatedAt']);
+        allow delete: if isWorkspaceMember(userId)
           && isValidId(classId)
           && exists(/databases/$(database)/documents/users/$(userId));
       }
 
       match /students/{studentId} {
-        allow get: if isOwner(userId)
+        allow get: if isWorkspaceMember(userId)
           && isValidId(studentId)
           && exists(/databases/$(database)/documents/users/$(userId));
-        allow list: if isOwnerForList(userId);
-        allow create: if isOwner(userId)
+        allow list: if isWorkspaceMemberForList(userId);
+        allow create: if isWorkspaceMember(userId)
           && isValidId(studentId)
           && isValidStudent(incoming(), userId, studentId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && existsAfter(/databases/$(database)/documents/users/$(userId))
           && existsAfter(/databases/$(database)/documents/users/$(userId)/classes/$(incoming().classId));
-        allow update: if isOwner(userId)
+        allow update: if isWorkspaceMember(userId)
           && isValidId(studentId)
           && isValidStudent(incoming(), userId, studentId)
           && incoming().id == existing().id
@@ -395,12 +657,32 @@ service cloud.firestore {
             || existsAfter(/databases/$(database)/documents/users/$(userId)/classes/$(incoming().classId))
           )
           && (
+            incoming().scores == existing().scores
+            || areScoresUnlocked(userId)
+          )
+          && (
             incoming().diff(existing()).affectedKeys().hasOnly(['scores', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['nis', 'name', 'classId', 'scores', 'updatedAt'])
           );
-        allow delete: if isOwner(userId)
+        allow delete: if isWorkspaceMember(userId)
           && isValidId(studentId)
           && exists(/databases/$(database)/documents/users/$(userId));
+      }
+
+      match /history/{logId} {
+        allow get: if isWorkspaceMember(userId)
+          && isValidId(logId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isWorkspaceMemberForList(userId);
+        allow create: if isValidId(logId)
+          && isWorkspaceMember(userId)
+          && isValidChangeLog(incoming(), userId, logId)
+          && incoming().actorUid == request.auth.uid
+          && incoming().actorRole == (request.auth.uid == userId ? 'owner' : 'member')
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if false;
       }
     }
   }

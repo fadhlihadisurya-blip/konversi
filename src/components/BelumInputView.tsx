@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   ClipboardList,
+  Lock,
   Search,
 } from 'lucide-react';
 import {
@@ -25,6 +26,7 @@ interface BelumInputViewProps {
   ) => void;
   onOpenClassInGradebook: (cls: ClassRoom) => void;
   onOpenClassManagement: () => void;
+  scoresLocked?: boolean;
 }
 
 interface MissingField {
@@ -48,12 +50,14 @@ interface QuickMissingScoreInputProps {
   label: string;
   ariaLabel: string;
   onCommit: (value: number) => void;
+  disabled?: boolean;
 }
 
 const QuickMissingScoreInput: React.FC<QuickMissingScoreInputProps> = ({
   label,
   ariaLabel,
   onCommit,
+  disabled = false,
 }) => {
   const [draft, setDraft] = useState('');
 
@@ -103,9 +107,10 @@ const QuickMissingScoreInput: React.FC<QuickMissingScoreInputProps> = ({
             e.currentTarget.blur();
           }
         }}
-        placeholder="0–100"
+        placeholder={disabled ? 'Terkunci' : '0–100'}
         aria-label={ariaLabel}
-        className="w-14 bg-transparent text-right font-mono text-xs tabular-nums text-slate-900 outline-none placeholder:text-slate-300"
+        disabled={disabled}
+        className="w-14 bg-transparent text-right font-mono text-xs tabular-nums text-slate-900 outline-none placeholder:text-slate-300 disabled:cursor-not-allowed disabled:text-slate-400"
       />
     </label>
   );
@@ -118,6 +123,7 @@ export const BelumInputView: React.FC<BelumInputViewProps> = ({
   onUpdateScore,
   onOpenClassInGradebook,
   onOpenClassManagement,
+  scoresLocked = false,
 }) => {
   const [gradeFilter, setGradeFilter] = useState<'all' | GradeLevel>('all');
   const [classFilter, setClassFilter] = useState<string>('ALL');
@@ -512,16 +518,23 @@ export const BelumInputView: React.FC<BelumInputViewProps> = ({
                         </td>
                         <td className="px-4 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {entry.missingFields.map((field) => (
-                              <QuickMissingScoreInput
-                                key={`${entry.student.id}-${field.key}`}
-                                label={field.label}
-                                ariaLabel={`Isi nilai ${field.label} untuk ${entry.student.name}`}
-                                onCommit={(val) =>
-                                  onUpdateScore(entry.student.id, field.key, val)
-                                }
-                              />
-                            ))}
+                            {scoresLocked ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
+                                <Lock className="h-3 w-3" />
+                                Nilai terkunci
+                              </span>
+                            ) : (
+                              entry.missingFields.map((field) => (
+                                <QuickMissingScoreInput
+                                  key={`${entry.student.id}-${field.key}`}
+                                  label={field.label}
+                                  ariaLabel={`Isi nilai ${field.label} untuk ${entry.student.name}`}
+                                  onCommit={(val) =>
+                                    onUpdateScore(entry.student.id, field.key, val)
+                                  }
+                                />
+                              ))
+                            )}
                           </div>
                         </td>
                       </tr>

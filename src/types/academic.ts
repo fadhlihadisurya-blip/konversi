@@ -44,6 +44,13 @@ export interface AssessmentConfig {
   regressionByGradePutri?: Record<GradeLevel, Record<string, RegressionBounds>>;
   roundingMode?: RoundingMode;
   roundingDecimals?: number;
+  scoresLocked?: boolean;
+}
+
+export interface GradeLockConfig {
+  configured: boolean;
+  lockPasswordHash?: string;
+  lockPasswordSalt?: string;
 }
 
 export interface AssessmentColumn {
@@ -150,7 +157,14 @@ export interface ImportReport {
   createdClasses: string[];
 }
 
-export type ActiveTab = 'gradebook' | 'regression' | 'classes' | 'missing' | 'settings' | 'users';
+export type ActiveTab =
+  | 'gradebook'
+  | 'regression'
+  | 'classes'
+  | 'missing'
+  | 'history'
+  | 'settings'
+  | 'users';
 
 export type UserRole = 'superadmin' | 'guru';
 
@@ -171,8 +185,60 @@ export interface UserAccountProfile {
   displayName: string;
   role: UserRole;
   subjectRole: UserSubjectRole;
-  provisionedBy: 'superadmin' | 'self';
+  provisionedBy: 'superadmin' | 'self' | 'owner';
+  workspaceOwnerId?: string;
   active: boolean;
   createdAt?: string;
+}
+
+export interface WorkspaceMember {
+  uid: string;
+  ownerId: string;
+  username: string;
+  displayName: string;
+  role: 'member';
+  subjectRole: string;
+  active: boolean;
+  createdAt?: string;
+}
+
+export type ChangeLogAction =
+  | 'score_update'
+  | 'bulk_score'
+  | 'config_update'
+  | 'uh_delete'
+  | 'student_create'
+  | 'student_update'
+  | 'student_delete'
+  | 'student_bulk_add'
+  | 'class_create'
+  | 'class_update'
+  | 'class_delete'
+  | 'undo'
+  | 'redo'
+  | 'member_add'
+  | 'member_toggle'
+  | 'member_remove'
+  | 'subject_update'
+  | 'scores_lock'
+  | 'scores_unlock'
+  | 'lock_password_update';
+
+export interface HistoryActor {
+  uid: string;
+  name: string;
+  role: 'owner' | 'member';
+}
+
+export interface ChangeLogEntry {
+  id: string;
+  ownerId: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'owner' | 'member';
+  action: ChangeLogAction;
+  target: string;
+  summary: string;
+  createdAt: string;
 }
 

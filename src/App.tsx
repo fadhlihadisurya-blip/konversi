@@ -19,8 +19,12 @@ import {
   deleteClassAndStudents,
   deleteStudentDoc,
   ensureUserWorkspaceInitialized,
+  logWorkspaceChange,
   sanitizeScores,
   saveConfigDoc,
+  setScoresLockedDoc,
+  subscribeGradeLockConfig,
+  subscribeMemberAccess,
   subscribeUserProfile,
   subscribeWorkspace,
   updateClassDoc,
@@ -30,13 +34,17 @@ import {
 import {
   ActiveTab,
   AssessmentConfig,
+  ChangeLogAction,
   ClassGender,
   ClassRoom,
   GradeLevel,
+  GradeLockConfig,
+  HistoryActor,
   RegressionBounds,
   Student,
   UserAccountProfile,
 } from './types/academic';
+import { verifyLockPassword } from './utils/lockCrypto';
 import { INITIAL_CONFIG } from './data/seedData';
 import {
   buildDefaultFormula,
@@ -50,6 +58,7 @@ import { GradeBookView } from './components/GradeBookView';
 import { RegressionAndFormulaView } from './components/RegressionAndFormulaView';
 import { ClassManagementView } from './components/ClassManagementView';
 import { BelumInputView } from './components/BelumInputView';
+import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 import { UserManagementView } from './components/UserManagementView';
 import { StudentModal } from './components/StudentModal';
@@ -75,6 +84,9 @@ export default function App() {
   const [classes, setClasses] = useState<ClassRoom[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [config, setConfig] = useState<AssessmentConfig>(INITIAL_CONFIG);
+  const [lockConfig, setLockConfig] = useState<GradeLockConfig>({
+    configured: false,
+  });
 
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
   const [selectedClassIds, setSelectedClassIds] = useState<string[] | null>(
@@ -93,6 +105,11 @@ export default function App() {
   >(new Map());
   const pendingConfigTimerRef = useRef<number | null>(null);
   const pendingConfigPayloadRef = useRef<AssessmentConfig | null>(null);
+  const lastCommittedConfigRef = useRef<AssessmentConfig | null>(null);
+  const pendingScoreBeforeRef = useRef<
+    Map<string, Record<string, number | null>>
+  >(new Map());
+  const workspaceUidRef = useRef<string | null>(null);
 
   const MAX_HISTORY_STEPS = 5;
 
@@ -114,6 +131,8 @@ export default function App() {
   const redoStackRef = useRef<HistoryEntry[]>([]);
   const configRef = useRef<AssessmentConfig>(config);
   const studentsRef = useRef<Student[]>(students);
+  const classesRef = useRef<ClassRoom[]>(classes);
+  const userProfileRef = useRef<UserAccountProfile | null>(userProfile);
   const lastEditMetaRef = useRef<{
     type: 'score' | 'config';
     key: string;
@@ -127,6 +146,128 @@ export default function App() {
   useEffect(() => {
     studentsRef.current = students;
   }, [students]);
+
+  useEffect(() => {
+    classesRef.current = classes;
+  }, [classes]);
+
+  useEffect(() => {
+    userProfileRef.current = userProfile;
+  }, [userProfile]);
+
+  const getHistoryActor = (): HistoryActor | null => {
+    if (!currentUser) return null;
+    const profile = userProfileRef.current;
+    const targetWorkspace = workspaceUidRef.current ?? currentUser.uid;
+    const name =
+      profile?.displayName?.trim() ||
+      profile?.username?.trim() ||
+      currentUser.displayName?.trim() ||
+      currentUser.email ||
+      'Pengguna';
+    return {
+      uid: currentUser.uid,
+      name,
+      role: currentUser.uid === targetWorkspace ? 'owner' : 'member',
+    };
+  };
+
+  const recordHistory = (
+    action: ChangeLogAction,
+    target: string,
+    summary: string
+  ) => {
+    if (!currentUser) return;
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    const actor = getHistoryActor();
+    if (!actor) return;
+    void logWorkspaceChange(targetUid, actor, { action, target, summary }).catch(
+      (err) => {
+        console.warn('Gagal mencatat history perubahan:', err);
+      }
+    );
+  };
+
+  const formatScoreLabel = (colKey: string): string => {
+    if (colKey === 'NILAI_SEBELUMNYA') return 'Nilai Sebelumnya';
+    return colKey;
+  };
+
+  const formatScoreVal = (val: number | null | undefined): string =>
+    val === null || val === undefined || Number.isNaN(val) ? 'kosong' : String(val);
+
+  const describeConfigDiff = (
+    prev: AssessmentConfig,
+    next: AssessmentConfig
+  ): { target: string; summary: string } | null => {
+    const notes: string[] = [];
+    let target = 'Pengaturan Penilaian';
+
+    if (prev.kkm !== next.kkm) {
+      notes.push(`KKM: ${prev.kkm} → ${next.kkm}`);
+    }
+    if (prev.formula !== next.formula) {
+      notes.push('Formula nilai akhir diperbarui');
+    }
+    if (prev.hasPTS !== next.hasPTS) {
+      notes.push(`PTS ${next.hasPTS ? 'diaktifkan' : 'dinonaktifkan'}`);
+    }
+    if (prev.hasPAS !== next.hasPAS) {
+      notes.push(`PAS ${next.hasPAS ? 'diaktifkan' : 'dinonaktifkan'}`);
+    }
+    if (
+      prev.roundingMode !== next.roundingMode ||
+      prev.roundingDecimals !== next.roundingDecimals
+    ) {
+      const mode = next.roundingMode ?? 'none';
+      notes.push(
+        mode === 'none'
+          ? 'Pembulatan dinonaktifkan'
+          : `Pembulatan: ${mode} (${next.roundingDecimals ?? 0} desimal)`
+      );
+    }
+
+    for (const g of GRADE_LEVELS) {
+      const pCount = prev.uhCountByGrade?.[g] ?? 0;
+      const nCount = next.uhCountByGrade?.[g] ?? 0;
+      if (pCount !== nCount) {
+        target = `Kelas ${g}`;
+        notes.push(`Jumlah UH: ${pCount} → ${nCount}`);
+      }
+      const pTitles = prev.uhTitlesByGrade?.[g] ?? {};
+      const nTitles = next.uhTitlesByGrade?.[g] ?? {};
+      const titleKeys = new Set([...Object.keys(pTitles), ...Object.keys(nTitles)]);
+      for (const k of titleKeys) {
+        if ((pTitles[k] ?? '') !== (nTitles[k] ?? '')) {
+          target = `Kelas ${g}`;
+          notes.push(`Judul ${k}: "${pTitles[k] ?? k}" → "${nTitles[k] ?? k}"`);
+          break;
+        }
+      }
+      const pScope = prev.regressionScopeByGrade?.[g] ?? 'all';
+      const nScope = next.regressionScopeByGrade?.[g] ?? 'all';
+      if (pScope !== nScope) {
+        const label =
+          nScope === 'all' ? 'Semua' : nScope === 'Putra' ? 'Putra' : 'Putri';
+        target = `Batas Regresi · Kelas ${g}`;
+        notes.push(`Cakupan batas diubah ke ${label}`);
+      }
+      const regChanged =
+        JSON.stringify(prev.regressionByGrade?.[g] ?? {}) !==
+          JSON.stringify(next.regressionByGrade?.[g] ?? {}) ||
+        JSON.stringify(prev.regressionByGradePutra?.[g] ?? {}) !==
+          JSON.stringify(next.regressionByGradePutra?.[g] ?? {}) ||
+        JSON.stringify(prev.regressionByGradePutri?.[g] ?? {}) !==
+          JSON.stringify(next.regressionByGradePutri?.[g] ?? {});
+      if (regChanged) {
+        target = `Batas Regresi · Kelas ${g}`;
+        notes.push(`Batas atas/bawah Kelas ${g} diperbarui`);
+      }
+    }
+
+    if (notes.length === 0) return null;
+    return { target, summary: notes.slice(0, 3).join('; ') };
+  };
 
   const cloneConfigSnapshot = (cfg: AssessmentConfig): AssessmentConfig =>
     JSON.parse(JSON.stringify(cfg)) as AssessmentConfig;
@@ -258,13 +399,17 @@ export default function App() {
       setAuthReady(true);
       setAccountDisabled(false);
       if (!user) {
+        workspaceUidRef.current = null;
         setWorkspaceReady(false);
         setUserProfile(null);
         setClasses([]);
         setStudents([]);
         setConfig(INITIAL_CONFIG);
         configRef.current = INITIAL_CONFIG;
+        lastCommittedConfigRef.current = null;
+        pendingScoreBeforeRef.current.clear();
         studentsRef.current = [];
+        classesRef.current = [];
         resetHistory();
         setActiveTab('gradebook');
       }
@@ -280,6 +425,8 @@ export default function App() {
     let isCancelled = false;
     let unsubscribeWorkspace: (() => void) | null = null;
     let unsubscribeProfile: (() => void) | null = null;
+    let unsubscribeMember: (() => void) | null = null;
+    let unsubscribeLock: (() => void) | null = null;
 
     const init = async () => {
       setWorkspaceReady(false);
@@ -290,9 +437,14 @@ export default function App() {
 
         setUserProfile(result.profile);
         if (result.disabled) {
+          workspaceUidRef.current = null;
           setAccountDisabled(true);
           return;
         }
+
+        const resolvedWorkspaceUid =
+          result.profile.workspaceOwnerId ?? currentUser.uid;
+        workspaceUidRef.current = resolvedWorkspaceUid;
 
         unsubscribeProfile = subscribeUserProfile(
           currentUser.uid,
@@ -304,9 +456,25 @@ export default function App() {
           }
         );
 
-        unsubscribeWorkspace = subscribeWorkspace(currentUser.uid, {
+        if (result.profile.workspaceOwnerId) {
+          unsubscribeMember = subscribeMemberAccess(
+            result.profile.workspaceOwnerId,
+            currentUser.uid,
+            () => {
+              setAccountDisabled(true);
+            },
+            (nextSubject) => {
+              setUserProfile((prev) =>
+                prev ? { ...prev, subjectRole: nextSubject } : prev
+              );
+            }
+          );
+        }
+
+        unsubscribeWorkspace = subscribeWorkspace(resolvedWorkspaceUid, {
           onConfig: (cloudConfig) => {
             if (pendingConfigTimerRef.current !== null) return;
+            lastCommittedConfigRef.current = cloneConfigSnapshot(cloudConfig);
             setConfig(cloudConfig);
           },
           onClasses: (cloudClasses) => {
@@ -326,6 +494,13 @@ export default function App() {
             });
           },
         });
+        unsubscribeLock = subscribeGradeLockConfig(
+          resolvedWorkspaceUid,
+          (nextLockCfg) => {
+            setLockConfig(nextLockCfg);
+          }
+        );
+
         setWorkspaceReady(true);
       } catch (error) {
         if (!isCancelled) {
@@ -337,7 +512,8 @@ export default function App() {
     void init();
 
     const flushPendingWrites = () => {
-      if (!currentUser) return;
+      const targetUid = workspaceUidRef.current ?? currentUser?.uid;
+      if (!currentUser || !targetUid) return;
       if (pendingConfigTimerRef.current !== null) {
         window.clearTimeout(pendingConfigTimerRef.current);
         pendingConfigTimerRef.current = null;
@@ -345,7 +521,7 @@ export default function App() {
       if (pendingConfigPayloadRef.current !== null) {
         const cfg = pendingConfigPayloadRef.current;
         pendingConfigPayloadRef.current = null;
-        void saveConfigDoc(currentUser.uid, cfg).catch(reportAsyncError);
+        void saveConfigDoc(targetUid, cfg).catch(reportAsyncError);
       }
       if (pendingStudentTimersRef.current.size > 0) {
         for (const timer of pendingStudentTimersRef.current.values()) {
@@ -358,7 +534,7 @@ export default function App() {
           ([studentId, scores]) => ({ studentId, scores })
         );
         pendingStudentPayloadsRef.current.clear();
-        void batchUpdateStudentsScoresDocs(currentUser.uid, entries).catch(
+        void batchUpdateStudentsScoresDocs(targetUid, entries).catch(
           reportAsyncError
         );
       }
@@ -380,6 +556,12 @@ export default function App() {
       flushPendingWrites();
       if (unsubscribeProfile) {
         unsubscribeProfile();
+      }
+      if (unsubscribeMember) {
+        unsubscribeMember();
+      }
+      if (unsubscribeLock) {
+        unsubscribeLock();
       }
       if (unsubscribeWorkspace) {
         unsubscribeWorkspace();
@@ -459,6 +641,7 @@ export default function App() {
   const handleSignOut = async () => {
     try {
       if (currentUser) {
+        const targetUid = workspaceUidRef.current ?? currentUser.uid;
         if (pendingConfigTimerRef.current !== null) {
           window.clearTimeout(pendingConfigTimerRef.current);
           pendingConfigTimerRef.current = null;
@@ -466,7 +649,7 @@ export default function App() {
         if (pendingConfigPayloadRef.current !== null) {
           const cfg = pendingConfigPayloadRef.current;
           pendingConfigPayloadRef.current = null;
-          await saveConfigDoc(currentUser.uid, cfg);
+          await saveConfigDoc(targetUid, cfg);
         }
         for (const timer of pendingStudentTimersRef.current.values()) {
           window.clearTimeout(timer);
@@ -477,7 +660,7 @@ export default function App() {
             pendingStudentPayloadsRef.current.entries()
           ).map(([studentId, scores]) => ({ studentId, scores }));
           pendingStudentPayloadsRef.current.clear();
-          await batchUpdateStudentsScoresDocs(currentUser.uid, entries);
+          await batchUpdateStudentsScoresDocs(targetUid, entries);
         }
       }
       await signOut(auth);
@@ -591,26 +774,41 @@ export default function App() {
 
   const applyConfigToStateAndCloud = (
     targetConfig: AssessmentConfig,
-    immediate = false
+    immediate = false,
+    skipHistoryLog = false
   ) => {
     configRef.current = targetConfig;
     setConfig(targetConfig);
     if (!currentUser) return;
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
     if (pendingConfigTimerRef.current !== null) {
       window.clearTimeout(pendingConfigTimerRef.current);
       pendingConfigTimerRef.current = null;
     }
+
+    const commitSave = (cfg: AssessmentConfig) => {
+      const prevCommitted = lastCommittedConfigRef.current;
+      lastCommittedConfigRef.current = cloneConfigSnapshot(cfg);
+      saveConfigDoc(targetUid, cfg).catch(reportAsyncError);
+      if (!skipHistoryLog && prevCommitted) {
+        const diff = describeConfigDiff(prevCommitted, cfg);
+        if (diff) {
+          recordHistory('config_update', diff.target, diff.summary);
+        }
+      }
+    };
+
     if (immediate) {
       pendingConfigPayloadRef.current = null;
-      saveConfigDoc(currentUser.uid, targetConfig).catch(reportAsyncError);
+      commitSave(targetConfig);
       return;
     }
     pendingConfigPayloadRef.current = targetConfig;
     pendingConfigTimerRef.current = window.setTimeout(() => {
       pendingConfigTimerRef.current = null;
       pendingConfigPayloadRef.current = null;
-      saveConfigDoc(currentUser.uid, targetConfig).catch(reportAsyncError);
-    }, 400);
+      commitSave(targetConfig);
+    }, 450);
   };
 
   const handleUpdateConfig = (
@@ -647,7 +845,7 @@ export default function App() {
     const targetConfig =
       direction === 'undo' ? entry.beforeConfig : entry.afterConfig;
     if (targetConfig) {
-      applyConfigToStateAndCloud(cloneConfigSnapshot(targetConfig), true);
+      applyConfigToStateAndCloud(cloneConfigSnapshot(targetConfig), true, true);
     }
 
     if (entry.studentScoreChanges && entry.studentScoreChanges.length > 0) {
@@ -680,7 +878,8 @@ export default function App() {
       setStudents(nextStudents);
 
       if (currentUser && firestoreUpdates.length > 0) {
-        batchUpdateStudentsScoresDocs(currentUser.uid, firestoreUpdates).catch(
+        const targetUid = workspaceUidRef.current ?? currentUser.uid;
+        batchUpdateStudentsScoresDocs(targetUid, firestoreUpdates).catch(
           reportAsyncError
         );
       }
@@ -688,21 +887,37 @@ export default function App() {
   };
 
   const handleUndo = () => {
+    if (configRef.current.scoresLocked) return;
     const prevUndo = undoStackRef.current;
     if (prevUndo.length === 0) return;
     const entry = prevUndo[prevUndo.length - 1];
     lastEditMetaRef.current = null;
     commitHistoryStacks(prevUndo.slice(0, -1), [...redoStackRef.current, entry]);
     applyHistoryEntry(entry, 'undo');
+    recordHistory(
+      'undo',
+      'Buku Nilai',
+      entry.studentScoreChanges?.length
+        ? `Mengembalikan nilai ${entry.studentScoreChanges.length} murid`
+        : 'Mengembalikan perubahan pengaturan'
+    );
   };
 
   const handleRedo = () => {
+    if (configRef.current.scoresLocked) return;
     const prevRedo = redoStackRef.current;
     if (prevRedo.length === 0) return;
     const entry = prevRedo[prevRedo.length - 1];
     lastEditMetaRef.current = null;
     commitHistoryStacks([...undoStackRef.current, entry], prevRedo.slice(0, -1));
     applyHistoryEntry(entry, 'redo');
+    recordHistory(
+      'redo',
+      'Buku Nilai',
+      entry.studentScoreChanges?.length
+        ? `Menerapkan ulang nilai ${entry.studentScoreChanges.length} murid`
+        : 'Menerapkan ulang perubahan pengaturan'
+    );
   };
 
   useEffect(() => {
@@ -756,11 +971,76 @@ export default function App() {
     [visibleStudents, classes, students, config]
   );
 
+  const handleLockScores = async () => {
+    if (!currentUser) return;
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    // Flush any pending student score saves BEFORE locking so they aren't rejected by lock rules
+    if (pendingStudentTimersRef.current.size > 0) {
+      for (const timer of pendingStudentTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      pendingStudentTimersRef.current.clear();
+    }
+    if (pendingStudentPayloadsRef.current.size > 0) {
+      const entries = Array.from(pendingStudentPayloadsRef.current.entries()).map(
+        ([studentId, scores]) => ({ studentId, scores })
+      );
+      pendingStudentPayloadsRef.current.clear();
+      pendingScoreBeforeRef.current.clear();
+      await batchUpdateStudentsScoresDocs(targetUid, entries);
+    }
+    await setScoresLockedDoc(targetUid, true);
+    const nextCfg = { ...configRef.current, scoresLocked: true };
+    configRef.current = nextCfg;
+    setConfig(nextCfg);
+    recordHistory(
+      'scores_lock',
+      'Perubahan Nilai',
+      'Mengunci perubahan nilai pada Buku Nilai'
+    );
+  };
+
+  const handleUnlockScores = async (
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Sesi login tidak aktif.' };
+    if (
+      !lockConfig.configured ||
+      !lockConfig.lockPasswordHash ||
+      !lockConfig.lockPasswordSalt
+    ) {
+      return {
+        ok: false,
+        error: 'Password kunci belum diatur oleh pemilik akun utama.',
+      };
+    }
+    const valid = await verifyLockPassword(
+      password,
+      lockConfig.lockPasswordHash,
+      lockConfig.lockPasswordSalt
+    );
+    if (!valid) {
+      return { ok: false, error: 'Password kunci salah.' };
+    }
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    await setScoresLockedDoc(targetUid, false);
+    const nextCfg = { ...configRef.current, scoresLocked: false };
+    configRef.current = nextCfg;
+    setConfig(nextCfg);
+    recordHistory(
+      'scores_unlock',
+      'Perubahan Nilai',
+      'Membuka kunci perubahan nilai pada Buku Nilai'
+    );
+    return { ok: true };
+  };
+
   const handleUpdateScore = (
     studentId: string,
     colKey: string,
     value: number | null
   ) => {
+    if (configRef.current.scoresLocked) return;
     const currentStudent = studentsRef.current.find((s) => s.id === studentId);
     if (!currentStudent) return;
 
@@ -785,6 +1065,10 @@ export default function App() {
     setStudents(nextStudents);
 
     if (currentUser) {
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      if (!pendingScoreBeforeRef.current.has(studentId)) {
+        pendingScoreBeforeRef.current.set(studentId, beforeScores);
+      }
       const existingTimer = pendingStudentTimersRef.current.get(studentId);
       if (existingTimer !== undefined) {
         window.clearTimeout(existingTimer);
@@ -793,10 +1077,44 @@ export default function App() {
       const timerId = window.setTimeout(() => {
         pendingStudentTimersRef.current.delete(studentId);
         pendingStudentPayloadsRef.current.delete(studentId);
-        updateStudentScoresDoc(currentUser.uid, studentId, nextScores).catch(
+        const initialBefore = pendingScoreBeforeRef.current.get(studentId);
+        pendingScoreBeforeRef.current.delete(studentId);
+        updateStudentScoresDoc(targetUid, studentId, nextScores).catch(
           reportAsyncError
         );
-      }, 400);
+        if (initialBefore) {
+          const studentObj = studentsRef.current.find((s) => s.id === studentId);
+          const classObj = studentObj
+            ? classesRef.current.find((c) => c.id === studentObj.classId)
+            : undefined;
+          const changedParts: string[] = [];
+          const keys = new Set([
+            ...Object.keys(initialBefore),
+            ...Object.keys(nextScores),
+          ]);
+          for (const k of keys) {
+            const ov = initialBefore[k] ?? null;
+            const nv = nextScores[k] ?? null;
+            if (ov !== nv) {
+              changedParts.push(
+                `${formatScoreLabel(k)}: ${formatScoreVal(ov)} → ${formatScoreVal(nv)}`
+              );
+            }
+          }
+          if (changedParts.length > 0) {
+            const targetLabel = studentObj
+              ? classObj
+                ? `${studentObj.name} (${classObj.name})`
+                : studentObj.name
+              : studentId;
+            recordHistory(
+              'score_update',
+              targetLabel,
+              changedParts.slice(0, 4).join(', ')
+            );
+          }
+        }
+      }, 450);
       pendingStudentTimersRef.current.set(studentId, timerId);
     }
   };
@@ -805,6 +1123,7 @@ export default function App() {
     colKey: string,
     updates: Array<{ studentId: string; value: number | null }>
   ) => {
+    if (configRef.current.scoresLocked) return;
     const updateMap = new Map(updates.map((u) => [u.studentId, u.value]));
     const firestoreUpdates: Array<{
       studentId: string;
@@ -845,13 +1164,20 @@ export default function App() {
     setStudents(nextStudents);
 
     if (currentUser && firestoreUpdates.length > 0) {
-      batchUpdateStudentsScoresDocs(currentUser.uid, firestoreUpdates).catch(
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      batchUpdateStudentsScoresDocs(targetUid, firestoreUpdates).catch(
         reportAsyncError
+      );
+      recordHistory(
+        'bulk_score',
+        `Kolom ${formatScoreLabel(colKey)}`,
+        `Memperbarui nilai ${scoreChanges.length} murid sekaligus`
       );
     }
   };
 
   const handleDeleteUhColumn = (grade: GradeLevel, colKey: string) => {
+    if (configRef.current.scoresLocked) return;
     const deletedIdx = Number(colKey.replace('UH', ''));
     const prevConfig = configRef.current;
     const currentCount = prevConfig.uhCountByGrade?.[grade] ?? 0;
@@ -977,13 +1303,19 @@ export default function App() {
     setStudents(nextStudents);
 
     if (currentUser && firestoreStudentUpdates.length > 0) {
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
       batchUpdateStudentsScoresDocs(
-        currentUser.uid,
+        targetUid,
         firestoreStudentUpdates
       ).catch(reportAsyncError);
     }
 
-    applyConfigToStateAndCloud(nextConfig, true);
+    applyConfigToStateAndCloud(nextConfig, true, true);
+    recordHistory(
+      'uh_delete',
+      `Kelas ${grade}`,
+      `Menghapus kolom ${colKey} beserta pergeseran nilai`
+    );
   };
 
   const handleSaveStudent = (data: {
@@ -1006,13 +1338,16 @@ export default function App() {
 
     if (data.id) {
       const prevStudent = studentsRef.current.find((s) => s.id === data.id);
-      if (prevStudent && !scoresEqual(prevStudent.scores, cleanScores)) {
+      const effectiveScores = configRef.current.scoresLocked && prevStudent
+        ? cloneScoresSnapshot(prevStudent.scores)
+        : cleanScores;
+      if (prevStudent && !scoresEqual(prevStudent.scores, effectiveScores)) {
         pushHistoryEntry({
           studentScoreChanges: [
             {
               studentId: data.id,
               beforeScores: cloneScoresSnapshot(prevStudent.scores),
-              afterScores: cleanScores,
+              afterScores: effectiveScores,
             },
           ],
         });
@@ -1022,7 +1357,7 @@ export default function App() {
         nis: data.nis,
         name: data.name,
         classId: data.classId,
-        scores: cleanScores,
+        scores: effectiveScores,
       };
       const nextStudents = studentsRef.current.map((s) =>
         s.id === data.id ? updatedStudent : s
@@ -1030,8 +1365,17 @@ export default function App() {
       studentsRef.current = nextStudents;
       setStudents(nextStudents);
       if (currentUser) {
-        updateStudentProfileDoc(currentUser.uid, updatedStudent).catch(
+        const targetUid = workspaceUidRef.current ?? currentUser.uid;
+        updateStudentProfileDoc(targetUid, updatedStudent).catch(
           reportAsyncError
+        );
+        const classObj = classesRef.current.find((c) => c.id === data.classId);
+        recordHistory(
+          'student_update',
+          data.name,
+          classObj
+            ? `Data/nilai diperbarui (${classObj.name})`
+            : 'Data/nilai murid diperbarui'
         );
       }
       return;
@@ -1046,7 +1390,16 @@ export default function App() {
     };
     setStudents((prev) => [...prev, newStudent]);
     if (currentUser) {
-      createStudentDoc(currentUser.uid, newStudent).catch(reportAsyncError);
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      createStudentDoc(targetUid, newStudent).catch(reportAsyncError);
+      const classObj = classesRef.current.find((c) => c.id === data.classId);
+      recordHistory(
+        'student_create',
+        newStudent.name,
+        classObj
+          ? `Ditambahkan ke kelas ${classObj.name} (NIS: ${newStudent.nis})`
+          : `Murid baru ditambahkan (NIS: ${newStudent.nis})`
+      );
     }
   };
 
@@ -1057,9 +1410,22 @@ export default function App() {
       pendingStudentTimersRef.current.delete(studentId);
     }
     pendingStudentPayloadsRef.current.delete(studentId);
+    pendingScoreBeforeRef.current.delete(studentId);
+    const removedStudent = studentsRef.current.find((s) => s.id === studentId);
     setStudents((prev) => prev.filter((s) => s.id !== studentId));
     if (currentUser) {
-      deleteStudentDoc(currentUser.uid, studentId).catch(reportAsyncError);
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      deleteStudentDoc(targetUid, studentId).catch(reportAsyncError);
+      const classObj = removedStudent
+        ? classesRef.current.find((c) => c.id === removedStudent.classId)
+        : undefined;
+      recordHistory(
+        'student_delete',
+        removedStudent?.name ?? 'Murid',
+        classObj
+          ? `Dihapus dari kelas ${classObj.name}`
+          : 'Data murid dihapus'
+      );
     }
   };
 
@@ -1085,7 +1451,13 @@ export default function App() {
     setSelectedGrade(data.grade);
     setSelectedClassIds([newClass.id]);
     if (currentUser) {
-      createClassDoc(currentUser.uid, newClass).catch(reportAsyncError);
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      createClassDoc(targetUid, newClass).catch(reportAsyncError);
+      recordHistory(
+        'class_create',
+        newClass.name,
+        `Kelas baru dibuat (${newClass.subject}, KKM ${newClass.kkm})`
+      );
     }
   };
 
@@ -1104,12 +1476,19 @@ export default function App() {
       prev.map((c) => (c.id === id ? { ...c, ...data } : c))
     );
     if (currentUser) {
-      updateClassDoc(currentUser.uid, id, data).catch(reportAsyncError);
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      updateClassDoc(targetUid, id, data).catch(reportAsyncError);
+      recordHistory(
+        'class_update',
+        data.name,
+        `Informasi kelas diperbarui (${data.subject}, KKM ${data.kkm})`
+      );
     }
   };
 
   const handleDeleteClass = (id: string) => {
     if (classes.length <= 1) return;
+    const removedClass = classesRef.current.find((c) => c.id === id);
     const studentIdsInClass = students
       .filter((s) => s.classId === id)
       .map((s) => s.id);
@@ -1120,12 +1499,19 @@ export default function App() {
         pendingStudentTimersRef.current.delete(sid);
       }
       pendingStudentPayloadsRef.current.delete(sid);
+      pendingScoreBeforeRef.current.delete(sid);
     }
     setClasses((prev) => prev.filter((c) => c.id !== id));
     setStudents((prev) => prev.filter((s) => s.classId !== id));
     if (currentUser) {
-      deleteClassAndStudents(currentUser.uid, id, studentIdsInClass).catch(
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      deleteClassAndStudents(targetUid, id, studentIdsInClass).catch(
         reportAsyncError
+      );
+      recordHistory(
+        'class_delete',
+        removedClass?.name ?? 'Kelas',
+        `Kelas dihapus beserta ${studentIdsInClass.length} murid`
       );
     }
   };
@@ -1153,8 +1539,15 @@ export default function App() {
     if (addedStudents.length === 0) return;
     setStudents(working);
     if (currentUser) {
-      batchCreateStudentDocs(currentUser.uid, addedStudents).catch(
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      batchCreateStudentDocs(targetUid, addedStudents).catch(
         reportAsyncError
+      );
+      const classObj = classesRef.current.find((c) => c.id === classId);
+      recordHistory(
+        'student_bulk_add',
+        classObj?.name ?? 'Kelas',
+        `Menambahkan ${addedStudents.length} murid secara massal`
       );
     }
   };
@@ -1291,8 +1684,9 @@ export default function App() {
             Akun Dinonaktifkan
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            Akses akun Anda telah dinonaktifkan oleh Superadmin. Silakan hubungi
-            Superadmin untuk mengaktifkan kembali akun Anda.
+            {userProfile?.workspaceOwnerId
+              ? 'Akses akun Anda ke mapel ini telah dinonaktifkan atau dicabut oleh pemilik akun utama.'
+              : 'Akses akun Anda telah dinonaktifkan oleh Superadmin. Silakan hubungi Superadmin untuk mengaktifkan kembali akun Anda.'}
           </p>
           <button
             type="button"
@@ -1324,6 +1718,7 @@ export default function App() {
     { id: 'regression', label: 'Formula' },
     { id: 'classes', label: 'Manajemen Kelas' },
     { id: 'missing', label: 'Belum Input' },
+    { id: 'history', label: 'History' },
     { id: 'settings', label: 'Setting' },
     ...(isSuperAdmin
       ? [{ id: 'users' as ActiveTab, label: 'Manajemen Akun' }]
@@ -1461,6 +1856,11 @@ export default function App() {
             redoCount={redoStack.length}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            scoresLocked={Boolean(config.scoresLocked)}
+            lockPasswordConfigured={lockConfig.configured}
+            onLockScores={handleLockScores}
+            onUnlockScores={handleUnlockScores}
+            onOpenSettingsClick={() => setActiveTab('settings')}
           />
         )}
 
@@ -1501,6 +1901,14 @@ export default function App() {
               setActiveTab('gradebook');
             }}
             onOpenClassManagement={() => setActiveTab('classes')}
+            scoresLocked={Boolean(config.scoresLocked)}
+          />
+        )}
+
+        {activeTab === 'history' && (
+          <HistoryView
+            workspaceUid={workspaceUidRef.current ?? currentUser.uid}
+            currentUid={currentUser.uid}
           />
         )}
 
@@ -1512,6 +1920,7 @@ export default function App() {
             onProfileUpdated={(patch) => {
               setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
             }}
+            lockPasswordConfigured={lockConfig.configured}
           />
         )}
 
@@ -1536,6 +1945,7 @@ export default function App() {
         config={config}
         editingStudent={editingStudent}
         defaultClassId={modalDefaultClassId}
+        scoresLocked={Boolean(config.scoresLocked)}
       />
 
       <BulkPasteStudentsModal
