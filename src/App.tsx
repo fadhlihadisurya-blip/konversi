@@ -19,10 +19,11 @@ import {
   deleteClassAndStudents,
   deleteStudentDoc,
   ensureUserWorkspaceInitialized,
+  isGradeLocked,
   logWorkspaceChange,
   sanitizeScores,
   saveConfigDoc,
-  setScoresLockedDoc,
+  setGradeScoresLockedDoc,
   subscribeGradeLockConfig,
   subscribeMemberAccess,
   subscribeUserProfile,
@@ -886,11 +887,32 @@ export default function App() {
     }
   };
 
+  const getGradeForClassId = (classId: string): GradeLevel | null => {
+    const cls = classesRef.current.find((c) => c.id === classId);
+    return cls ? cls.grade : null;
+  };
+
+  const isStudentGradeLocked = (studentId: string): boolean => {
+    const std = studentsRef.current.find((s) => s.id === studentId);
+    if (!std) return false;
+    const grade = getGradeForClassId(std.classId);
+    return grade !== null && isGradeLocked(configRef.current, grade);
+  };
+
+  const isHistoryEntryBlockedByLock = (entry: HistoryEntry): boolean => {
+    if (entry.studentScoreChanges && entry.studentScoreChanges.length > 0) {
+      return entry.studentScoreChanges.some((ch) =>
+        isStudentGradeLocked(ch.studentId)
+      );
+    }
+    return false;
+  };
+
   const handleUndo = () => {
-    if (configRef.current.scoresLocked) return;
     const prevUndo = undoStackRef.current;
     if (prevUndo.length === 0) return;
     const entry = prevUndo[prevUndo.length - 1];
+    if (isHistoryEntryBlockedByLock(entry)) return;
     lastEditMetaRef.current = null;
     commitHistoryStacks(prevUndo.slice(0, -1), [...redoStackRef.current, entry]);
     applyHistoryEntry(entry, 'undo');
@@ -904,10 +926,10 @@ export default function App() {
   };
 
   const handleRedo = () => {
-    if (configRef.current.scoresLocked) return;
     const prevRedo = redoStackRef.current;
     if (prevRedo.length === 0) return;
     const entry = prevRedo[prevRedo.length - 1];
+    if (isHistoryEntryBlockedByLock(entry)) return;
     lastEditMetaRef.current = null;
     commitHistoryStacks([...undoStackRef.current, entry], prevRedo.slice(0, -1));
     applyHistoryEntry(entry, 'redo');
@@ -971,36 +993,67 @@ export default function App() {
     [visibleStudents, classes, students, config]
   );
 
-  const handleLockScores = async () => {
+  const buildNextLockedMap = (
+    grade: GradeLevel,
+    locked: boolean
+  ): Record<GradeLevel, boolean> => {
+    const cfg = configRef.current;
+    return {
+      10: isGradeLocked(cfg, 10),
+      11: isGradeLocked(cfg, 11),
+      12: isGradeLocked(cfg, 12),
+      [grade]: locked,
+    };
+  };
+
+  const handleLockScores = async (grade: GradeLevel) => {
     if (!currentUser) return;
     const targetUid = workspaceUidRef.current ?? currentUser.uid;
-    // Flush any pending student score saves BEFORE locking so they aren't rejected by lock rules
-    if (pendingStudentTimersRef.current.size > 0) {
-      for (const timer of pendingStudentTimersRef.current.values()) {
-        window.clearTimeout(timer);
+    // Flush pending student score saves for this grade BEFORE locking so rules don't reject them
+    const gradeClassIds = new Set(
+      classesRef.current.filter((c) => c.grade === grade).map((c) => c.id)
+    );
+    const toFlush: Array<{
+      studentId: string;
+      scores: Record<string, number | null>;
+    }> = [];
+    for (const [studentId, scores] of Array.from(
+      pendingStudentPayloadsRef.current.entries()
+    )) {
+      const studentObj = studentsRef.current.find((s) => s.id === studentId);
+      if (studentObj && gradeClassIds.has(studentObj.classId)) {
+        const timer = pendingStudentTimersRef.current.get(studentId);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          pendingStudentTimersRef.current.delete(studentId);
+        }
+        pendingStudentPayloadsRef.current.delete(studentId);
+        pendingScoreBeforeRef.current.delete(studentId);
+        toFlush.push({ studentId, scores });
       }
-      pendingStudentTimersRef.current.clear();
     }
-    if (pendingStudentPayloadsRef.current.size > 0) {
-      const entries = Array.from(pendingStudentPayloadsRef.current.entries()).map(
-        ([studentId, scores]) => ({ studentId, scores })
-      );
-      pendingStudentPayloadsRef.current.clear();
-      pendingScoreBeforeRef.current.clear();
-      await batchUpdateStudentsScoresDocs(targetUid, entries);
+    if (toFlush.length > 0) {
+      await batchUpdateStudentsScoresDocs(targetUid, toFlush);
     }
-    await setScoresLockedDoc(targetUid, true);
-    const nextCfg = { ...configRef.current, scoresLocked: true };
+
+    const nextMap = buildNextLockedMap(grade, true);
+    await setGradeScoresLockedDoc(targetUid, nextMap);
+    const nextCfg: AssessmentConfig = {
+      ...configRef.current,
+      scoresLocked: false,
+      scoresLockedByGrade: nextMap,
+    };
     configRef.current = nextCfg;
     setConfig(nextCfg);
     recordHistory(
       'scores_lock',
-      'Perubahan Nilai',
-      'Mengunci perubahan nilai pada Buku Nilai'
+      `Perubahan Nilai · Kelas ${grade}`,
+      `Mengunci perubahan nilai Kelas ${grade} pada Buku Nilai`
     );
   };
 
   const handleUnlockScores = async (
+    grade: GradeLevel,
     password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Sesi login tidak aktif.' };
@@ -1023,14 +1076,19 @@ export default function App() {
       return { ok: false, error: 'Password kunci salah.' };
     }
     const targetUid = workspaceUidRef.current ?? currentUser.uid;
-    await setScoresLockedDoc(targetUid, false);
-    const nextCfg = { ...configRef.current, scoresLocked: false };
+    const nextMap = buildNextLockedMap(grade, false);
+    await setGradeScoresLockedDoc(targetUid, nextMap);
+    const nextCfg: AssessmentConfig = {
+      ...configRef.current,
+      scoresLocked: false,
+      scoresLockedByGrade: nextMap,
+    };
     configRef.current = nextCfg;
     setConfig(nextCfg);
     recordHistory(
       'scores_unlock',
-      'Perubahan Nilai',
-      'Membuka kunci perubahan nilai pada Buku Nilai'
+      `Perubahan Nilai · Kelas ${grade}`,
+      `Membuka kunci perubahan nilai Kelas ${grade} pada Buku Nilai`
     );
     return { ok: true };
   };
@@ -1040,9 +1098,12 @@ export default function App() {
     colKey: string,
     value: number | null
   ) => {
-    if (configRef.current.scoresLocked) return;
     const currentStudent = studentsRef.current.find((s) => s.id === studentId);
     if (!currentStudent) return;
+    const studentGrade = getGradeForClassId(currentStudent.classId);
+    if (studentGrade !== null && isGradeLocked(configRef.current, studentGrade)) {
+      return;
+    }
 
     const beforeScores = cloneScoresSnapshot(currentStudent.scores);
     const nextScores = sanitizeScores({
@@ -1123,7 +1184,6 @@ export default function App() {
     colKey: string,
     updates: Array<{ studentId: string; value: number | null }>
   ) => {
-    if (configRef.current.scoresLocked) return;
     const updateMap = new Map(updates.map((u) => [u.studentId, u.value]));
     const firestoreUpdates: Array<{
       studentId: string;
@@ -1133,6 +1193,10 @@ export default function App() {
 
     const nextStudents = studentsRef.current.map((s) => {
       if (!updateMap.has(s.id)) return s;
+      const studentGrade = getGradeForClassId(s.classId);
+      if (studentGrade !== null && isGradeLocked(configRef.current, studentGrade)) {
+        return s;
+      }
       const beforeScores = cloneScoresSnapshot(s.scores);
       const nextScores = sanitizeScores({
         ...s.scores,
@@ -1177,7 +1241,7 @@ export default function App() {
   };
 
   const handleDeleteUhColumn = (grade: GradeLevel, colKey: string) => {
-    if (configRef.current.scoresLocked) return;
+    if (isGradeLocked(configRef.current, grade)) return;
     const deletedIdx = Number(colKey.replace('UH', ''));
     const prevConfig = configRef.current;
     const currentCount = prevConfig.uhCountByGrade?.[grade] ?? 0;
@@ -1338,9 +1402,17 @@ export default function App() {
 
     if (data.id) {
       const prevStudent = studentsRef.current.find((s) => s.id === data.id);
-      const effectiveScores = configRef.current.scoresLocked && prevStudent
-        ? cloneScoresSnapshot(prevStudent.scores)
-        : cleanScores;
+      const prevGrade = prevStudent
+        ? getGradeForClassId(prevStudent.classId)
+        : null;
+      const nextGrade = getGradeForClassId(data.classId);
+      const lockBlocksScoreEdit =
+        (prevGrade !== null && isGradeLocked(configRef.current, prevGrade)) ||
+        (nextGrade !== null && isGradeLocked(configRef.current, nextGrade));
+      const effectiveScores =
+        lockBlocksScoreEdit && prevStudent
+          ? cloneScoresSnapshot(prevStudent.scores)
+          : cleanScores;
       if (prevStudent && !scoresEqual(prevStudent.scores, effectiveScores)) {
         pushHistoryEntry({
           studentScoreChanges: [
@@ -1856,10 +1928,10 @@ export default function App() {
             redoCount={redoStack.length}
             onUndo={handleUndo}
             onRedo={handleRedo}
-            scoresLocked={Boolean(config.scoresLocked)}
+            scoresLocked={isGradeLocked(config, selectedGrade)}
             lockPasswordConfigured={lockConfig.configured}
-            onLockScores={handleLockScores}
-            onUnlockScores={handleUnlockScores}
+            onLockScores={() => handleLockScores(selectedGrade)}
+            onUnlockScores={(pw) => handleUnlockScores(selectedGrade, pw)}
             onOpenSettingsClick={() => setActiveTab('settings')}
           />
         )}
@@ -1901,7 +1973,6 @@ export default function App() {
               setActiveTab('gradebook');
             }}
             onOpenClassManagement={() => setActiveTab('classes')}
-            scoresLocked={Boolean(config.scoresLocked)}
           />
         )}
 
@@ -1945,7 +2016,6 @@ export default function App() {
         config={config}
         editingStudent={editingStudent}
         defaultClassId={modalDefaultClassId}
-        scoresLocked={Boolean(config.scoresLocked)}
       />
 
       <BulkPasteStudentsModal

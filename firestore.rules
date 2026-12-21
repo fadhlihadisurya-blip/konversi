@@ -71,10 +71,31 @@ service cloud.firestore {
         );
     }
 
-    function areScoresUnlocked(workspaceId) {
+    function isClassGradeUnlocked(workspaceId, classId) {
       return !exists(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment)
-        || !('scoresLocked' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
-        || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLocked != true;
+        || (
+          'scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data
+          && (
+            !exists(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId))
+            || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLockedByGrade[string(get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data.grade)] != true
+          )
+        )
+        || (
+          !('scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
+          && (
+            !('scoresLocked' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
+            || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLocked != true
+          )
+        );
+    }
+
+    function isValidScoresLockedByGradeMap(lockMap) {
+      return lockMap is map
+        && lockMap.keys().hasAll(['10', '11', '12'])
+        && lockMap.keys().hasOnly(['10', '11', '12'])
+        && lockMap['10'] is bool
+        && lockMap['11'] is bool
+        && lockMap['12'] is bool;
     }
 
     function isValidId(id) {
@@ -201,7 +222,7 @@ service cloud.firestore {
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
           'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
           'regressionByGradePutra', 'regressionByGradePutri',
-          'roundingMode', 'roundingDecimals', 'scoresLocked',
+          'roundingMode', 'roundingDecimals', 'scoresLocked', 'scoresLockedByGrade',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
@@ -238,6 +259,7 @@ service cloud.firestore {
         && data.roundingDecimals >= 0
         && data.roundingDecimals <= 2
         && (!('scoresLocked' in data) || data.scoresLocked is bool)
+        && (!('scoresLockedByGrade' in data) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -591,7 +613,7 @@ service cloud.firestore {
                 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
                 'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
                 'regressionByGradePutra', 'regressionByGradePutri',
-                'roundingMode', 'roundingDecimals', 'scoresLocked', 'updatedAt'
+                'roundingMode', 'roundingDecimals', 'scoresLocked', 'scoresLockedByGrade', 'updatedAt'
               ])
             )
             ||
@@ -658,7 +680,10 @@ service cloud.firestore {
           )
           && (
             incoming().scores == existing().scores
-            || areScoresUnlocked(userId)
+            || (
+              isClassGradeUnlocked(userId, existing().classId)
+              && isClassGradeUnlocked(userId, incoming().classId)
+            )
           )
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['scores', 'updatedAt'])

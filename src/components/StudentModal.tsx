@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Lock, X } from 'lucide-react';
 import { AssessmentConfig, ClassRoom, Student } from '../types/academic';
+import { isGradeLocked } from '../services/firestoreSync';
 import { findDuplicateStudent, getAssessmentColumns } from '../utils/gradeMath';
 
 interface StudentModalProps {
@@ -18,7 +19,6 @@ interface StudentModalProps {
   config: AssessmentConfig;
   editingStudent: Student | null;
   defaultClassId: string;
-  scoresLocked?: boolean;
 }
 
 export const StudentModal: React.FC<StudentModalProps> = ({
@@ -30,7 +30,6 @@ export const StudentModal: React.FC<StudentModalProps> = ({
   config,
   editingStudent,
   defaultClassId,
-  scoresLocked = false,
 }) => {
   const [nis, setNis] = useState('');
   const [name, setName] = useState('');
@@ -42,6 +41,13 @@ export const StudentModal: React.FC<StudentModalProps> = ({
     classes.find((c) => c.id === classId)?.grade ??
     classes.find((c) => c.id === defaultClassId)?.grade ??
     10;
+  const originalStudentGrade = editingStudent
+    ? classes.find((c) => c.id === editingStudent.classId)?.grade
+    : undefined;
+  const isScoresLocked =
+    isGradeLocked(config, activeClassGrade) ||
+    (originalStudentGrade !== undefined &&
+      isGradeLocked(config, originalStudentGrade));
   const cols = getAssessmentColumns(config, activeClassGrade);
 
   useEffect(() => {
@@ -242,10 +248,17 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                   Nilai Asli Komponen Penilaian (0–100)
                 </span>
                 <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                  {scoresLocked ? (
+                  {isScoresLocked ? (
                     <>
                       <Lock className="h-3 w-3 text-amber-600" />
-                      <span className="text-amber-700">Nilai sedang dikunci</span>
+                      <span className="text-amber-700">
+                        Nilai Kelas{' '}
+                        {originalStudentGrade !== undefined &&
+                        isGradeLocked(config, originalStudentGrade)
+                          ? originalStudentGrade
+                          : activeClassGrade}{' '}
+                        sedang dikunci
+                      </span>
                     </>
                   ) : (
                     'Opsional, bisa diisi langsung di tabel'
@@ -261,7 +274,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                     <input
                       type="text"
                       inputMode="decimal"
-                      disabled={scoresLocked}
+                      disabled={isScoresLocked}
                       value={scores[col.key] ?? ''}
                       onChange={(e) => {
                         const clean = e.target.value
@@ -286,7 +299,7 @@ export const StudentModal: React.FC<StudentModalProps> = ({
                   <input
                     type="text"
                     inputMode="decimal"
-                    disabled={scoresLocked}
+                    disabled={isScoresLocked}
                     value={scores['NILAI_SEBELUMNYA'] ?? ''}
                     onChange={(e) => {
                       const clean = e.target.value

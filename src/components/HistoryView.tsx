@@ -1,7 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { QueryDocumentSnapshot } from 'firebase/firestore';
 import { Clock, History } from 'lucide-react';
 import {
-  MAX_VISIBLE_HISTORY_LOGS,
+  fetchOlderWorkspaceHistory,
+  fetchWorkspaceHistoryCount,
+  HISTORY_PAGE_SIZE,
   subscribeWorkspaceHistory,
 } from '../services/firestoreSync';
 import { ChangeLogAction, ChangeLogEntry } from '../types/academic';
@@ -68,17 +71,55 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   workspaceUid,
   currentUid,
 }) => {
-  const [logs, setLogs] = useState<ChangeLogEntry[]>([]);
+  const [liveLogs, setLiveLogs] = useState<ChangeLogEntry[]>([]);
+  const [olderLogs, setOlderLogs] = useState<ChangeLogEntry[]>([]);
+  const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
-    const unsub = subscribeWorkspaceHistory(workspaceUid, (list) => {
-      setLogs(list);
-      setLoading(false);
-    });
-    return () => unsub();
+    setLiveLogs([]);
+    setOlderLogs([]);
+    setLastDoc(null);
+    setHasMore(false);
+    setLoadMoreError(null);
+    setTotalCount(null);
+
+    let hasInitializedCursor = false;
+
+    const unsub = subscribeWorkspaceHistory(
+      workspaceUid,
+      (res) => {
+        if (!active) return;
+        setLiveLogs(res.logs);
+        if (!hasInitializedCursor) {
+          hasInitializedCursor = true;
+          setLastDoc(res.lastDoc);
+          setHasMore(res.hasMore);
+        }
+        setLoading(false);
+      },
+      HISTORY_PAGE_SIZE
+    );
+
+    void fetchWorkspaceHistoryCount(workspaceUid)
+      .then((count) => {
+        if (active) setTotalCount(count);
+      })
+      .catch(() => {
+        // Fallback smoothly to loaded log count if aggregation fails
+      });
+
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [workspaceUid]);
 
   useEffect(() => {
@@ -87,6 +128,51 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }, 60_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const mergedLogs = useMemo(() => {
+    const byId = new Map<string, ChangeLogEntry>();
+    for (const entry of liveLogs) {
+      byId.set(entry.id, entry);
+    }
+    for (const entry of olderLogs) {
+      if (!byId.has(entry.id)) {
+        byId.set(entry.id, entry);
+      }
+    }
+    const list = Array.from(byId.values());
+    list.sort((a, b) => {
+      const idDiff = a.id.localeCompare(b.id);
+      if (idDiff !== 0) return idDiff;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+    return list;
+  }, [liveLogs, olderLogs]);
+
+  const handleLoadMore = async () => {
+    if (!lastDoc || loadingMore) return;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const page = await fetchOlderWorkspaceHistory(
+        workspaceUid,
+        lastDoc,
+        HISTORY_PAGE_SIZE
+      );
+      setOlderLogs((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const additions = page.logs.filter((item) => !seen.has(item.id));
+        return [...prev, ...additions];
+      });
+      setLastDoc(page.lastDoc);
+      setHasMore(page.hasMore);
+    } catch {
+      setLoadMoreError('Gagal memuat riwayat berikutnya. Silakan coba lagi.');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const displayTotalCount = Math.max(totalCount ?? 0, mergedLogs.length);
 
   return (
     <div className="space-y-4">
@@ -98,13 +184,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               History Perubahan
             </h1>
             <p className="text-xs text-slate-500">
-              Menampilkan {MAX_VISIBLE_HISTORY_LOGS} perubahan terakhir beserta
-              pengubah dan waktunya.
+              Menampilkan seluruh riwayat perubahan beserta pengubah dan
+              waktunya.
             </p>
           </div>
         </div>
         <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
-          {logs.length} / {MAX_VISIBLE_HISTORY_LOGS} tercatat
+          {displayTotalCount} perubahan tercatat
         </span>
       </div>
 
@@ -112,87 +198,107 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         <div className="flex h-48 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-xs text-slate-500">
           Memuat riwayat perubahan...
         </div>
-      ) : logs.length === 0 ? (
+      ) : mergedLogs.length === 0 ? (
         <div className="flex h-52 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">
           <Clock className="h-6 w-6 text-slate-300" />
           <p className="mt-2 text-sm font-medium text-slate-700">
             Belum ada riwayat perubahan
           </p>
           <p className="mt-1 max-w-sm text-xs text-slate-500">
-            Setiap perubahan nilai, formula, kelas, murid, atau pengelola mapel
-            akan otomatis tercatat di sini.
+            Setiap perubahan nilai, formula, kelas, murid, atau aktivitas kunci
+            nilai akan otomatis tercatat di sini.
           </p>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200/80 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                <tr>
-                  <th className="w-10 px-4 py-2.5 text-center whitespace-nowrap">
-                    #
-                  </th>
-                  <th className="px-4 py-2.5 whitespace-nowrap">Waktu</th>
-                  <th className="px-4 py-2.5 whitespace-nowrap">
-                    Diubah Oleh
-                  </th>
-                  <th className="px-4 py-2.5 whitespace-nowrap">Kategori</th>
-                  <th className="px-4 py-2.5">Detail Perubahan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {logs.map((entry, idx) => {
-                  const isMe = entry.actorUid === currentUid;
-                  return (
-                    <tr
-                      key={entry.id}
-                      className="transition-colors hover:bg-slate-50/70"
-                    >
-                      <td className="px-4 py-2.5 text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <div className="font-medium text-slate-800">
-                          {formatRelativeTime(entry.createdAt, nowMs)}
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-400 tabular-nums">
-                          {formatDateTime(entry.createdAt)}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5 font-medium text-slate-900">
-                          <span>{entry.actorName}</span>
-                          {isMe && (
-                            <span className="text-[10px] font-normal text-brand-700">
-                              (Anda)
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {entry.actorRole === 'owner'
-                            ? 'Akun Utama'
-                            : 'Guru Pendamping'}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <span className="inline-flex rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                          {ACTION_LABELS[entry.action] ?? 'Perubahan'}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <div className="font-medium text-slate-900">
-                          {entry.target}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500">
-                          {entry.summary}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        <div className="space-y-3">
+          <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200/80 bg-[#F8FAFC] text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="w-10 px-4 py-2.5 text-center whitespace-nowrap">
+                      #
+                    </th>
+                    <th className="px-4 py-2.5 whitespace-nowrap">Waktu</th>
+                    <th className="px-4 py-2.5 whitespace-nowrap">
+                      Diubah Oleh
+                    </th>
+                    <th className="px-4 py-2.5 whitespace-nowrap">Kategori</th>
+                    <th className="px-4 py-2.5">Detail Perubahan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {mergedLogs.map((entry, idx) => {
+                    const isMe = entry.actorUid === currentUid;
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="transition-colors hover:bg-slate-50/70"
+                      >
+                        <td className="px-4 py-2.5 text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <div className="font-medium text-slate-800">
+                            {formatRelativeTime(entry.createdAt, nowMs)}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {formatDateTime(entry.createdAt)}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 font-medium text-slate-900">
+                            <span>{entry.actorName}</span>
+                            {isMe && (
+                              <span className="text-[10px] font-normal text-brand-700">
+                                (Anda)
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {entry.actorRole === 'owner'
+                              ? 'Akun Utama'
+                              : 'Guru Pendamping'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <span className="inline-flex rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            {ACTION_LABELS[entry.action] ?? 'Perubahan'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-slate-900">
+                            {entry.target}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">
+                            {entry.summary}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          {(hasMore || loadMoreError) && (
+            <div className="flex flex-col items-center gap-2 pt-1">
+              {loadMoreError && (
+                <p className="text-xs text-red-600">{loadMoreError}</p>
+              )}
+              {hasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMore}
+                  disabled={loadingMore}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {loadingMore ? 'Memuat...' : 'Muat lebih banyak'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

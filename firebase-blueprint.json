@@ -183,7 +183,11 @@
         },
         "scoresLocked": {
           "type": "boolean",
-          "description": "Whether editing student scores is currently locked."
+          "description": "Legacy global score lock flag (fallback when scoresLockedByGrade is absent)."
+        },
+        "scoresLockedByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to boolean lock status for score editing."
         },
         "createdAt": {
           "type": "string",
@@ -588,7 +592,7 @@
     },
     "/users/{userId}/history/{logId}": {
       "schema": { "$ref": "#/entities/ChangeLog" },
-      "description": "Immutable workspace change history log (latest 20 queried) shared by the owner and active co-teachers."
+      "description": "Unlimited immutable workspace change history log (paginated newest-first) shared by the owner and active co-teachers."
     }
   }
 }

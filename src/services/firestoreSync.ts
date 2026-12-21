@@ -9,13 +9,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentSnapshot,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
+  QueryDocumentSnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   Unsubscribe,
   updateDoc,
@@ -482,6 +486,23 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
     12: rawReg['12'] ?? INITIAL_CONFIG.regressionByGrade[12],
   };
 
+  const rawLockedByGrade = (data.scoresLockedByGrade ?? null) as Record<
+    string,
+    unknown
+  > | null;
+  const legacyLocked = data.scoresLocked === true;
+  const scoresLockedByGrade: Record<GradeLevel, boolean> = rawLockedByGrade
+    ? {
+        10: rawLockedByGrade['10'] === true,
+        11: rawLockedByGrade['11'] === true,
+        12: rawLockedByGrade['12'] === true,
+      }
+    : {
+        10: legacyLocked,
+        11: legacyLocked,
+        12: legacyLocked,
+      };
+
   return {
     uhCountByGrade: {
       10: typeof rawUhCount['10'] === 'number' ? rawUhCount['10'] : 3,
@@ -524,8 +545,19 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
         : 'none',
     roundingDecimals:
       typeof data.roundingDecimals === 'number' ? data.roundingDecimals : 0,
-    scoresLocked: data.scoresLocked === true,
+    scoresLocked: legacyLocked,
+    scoresLockedByGrade,
   };
+}
+
+export function isGradeLocked(
+  config: AssessmentConfig,
+  grade: GradeLevel
+): boolean {
+  if (config.scoresLockedByGrade) {
+    return Boolean(config.scoresLockedByGrade[grade]);
+  }
+  return Boolean(config.scoresLocked);
 }
 
 function timestampToIso(ts: unknown): string {
@@ -1930,7 +1962,28 @@ const ALLOWED_CHANGE_LOG_ACTIONS = new Set<ChangeLogAction>([
   'lock_password_update',
 ]);
 
-export const MAX_VISIBLE_HISTORY_LOGS = 20;
+export const HISTORY_PAGE_SIZE = 50;
+
+function mapDocToHistoryEntry(
+  docSnap: QueryDocumentSnapshot,
+  workspaceUid: string
+): ChangeLogEntry {
+  const data = docSnap.data();
+  const rawAction = String(data.action ?? 'config_update') as ChangeLogAction;
+  return {
+    id: String(data.id ?? docSnap.id),
+    ownerId: String(data.ownerId ?? workspaceUid),
+    actorUid: String(data.actorUid ?? ''),
+    actorName: String(data.actorName ?? 'Pengguna'),
+    actorRole: data.actorRole === 'member' ? 'member' : 'owner',
+    action: ALLOWED_CHANGE_LOG_ACTIONS.has(rawAction)
+      ? rawAction
+      : 'config_update',
+    target: String(data.target ?? 'Data Nilai'),
+    summary: String(data.summary ?? ''),
+    createdAt: timestampToIso(data.createdAt),
+  };
+}
 
 export async function logWorkspaceChange(
   workspaceUid: string,
@@ -1973,42 +2026,43 @@ export async function logWorkspaceChange(
   }
 }
 
+export interface HistoryPageResult {
+  logs: ChangeLogEntry[];
+  lastDoc: QueryDocumentSnapshot | null;
+  hasMore: boolean;
+}
+
 export function subscribeWorkspaceHistory(
   workspaceUid: string,
-  onLogs: (logs: ChangeLogEntry[]) => void
+  onUpdate: (result: HistoryPageResult) => void,
+  pageSize: number = HISTORY_PAGE_SIZE
 ): Unsubscribe {
   const path = `users/${workspaceUid}/history`;
   const historyQuery = query(
     collection(db, 'users', workspaceUid, 'history'),
     where('ownerId', '==', workspaceUid),
-    limit(MAX_VISIBLE_HISTORY_LOGS)
+    limit(pageSize)
   );
   return onSnapshot(
     historyQuery,
     (snapshot) => {
-      const list: ChangeLogEntry[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        const rawAction = String(data.action ?? 'config_update') as ChangeLogAction;
-        return {
-          id: String(data.id ?? d.id),
-          ownerId: String(data.ownerId ?? workspaceUid),
-          actorUid: String(data.actorUid ?? ''),
-          actorName: String(data.actorName ?? 'Pengguna'),
-          actorRole: data.actorRole === 'member' ? 'member' : 'owner',
-          action: ALLOWED_CHANGE_LOG_ACTIONS.has(rawAction)
-            ? rawAction
-            : 'config_update',
-          target: String(data.target ?? 'Data Nilai'),
-          summary: String(data.summary ?? ''),
-          createdAt: timestampToIso(data.createdAt),
-        };
-      });
+      const list = snapshot.docs.map((d) =>
+        mapDocToHistoryEntry(d, workspaceUid)
+      );
       list.sort((a, b) => {
-        const timeDiff = b.createdAt.localeCompare(a.createdAt);
-        if (timeDiff !== 0) return timeDiff;
-        return a.id.localeCompare(b.id);
+        const idDiff = a.id.localeCompare(b.id);
+        if (idDiff !== 0) return idDiff;
+        return b.createdAt.localeCompare(a.createdAt);
       });
-      onLogs(list.slice(0, MAX_VISIBLE_HISTORY_LOGS));
+      const lastDoc =
+        snapshot.docs.length > 0
+          ? snapshot.docs[snapshot.docs.length - 1]
+          : null;
+      onUpdate({
+        logs: list,
+        lastDoc,
+        hasMore: snapshot.docs.length >= pageSize,
+      });
     },
     (error) => {
       handleFirestoreError(error, OperationType.LIST, path);
@@ -2016,14 +2070,71 @@ export function subscribeWorkspaceHistory(
   );
 }
 
-export async function setScoresLockedDoc(
+export async function fetchOlderWorkspaceHistory(
   workspaceUid: string,
-  scoresLocked: boolean
+  afterDoc: DocumentSnapshot,
+  pageSize: number = HISTORY_PAGE_SIZE
+): Promise<HistoryPageResult> {
+  const path = `users/${workspaceUid}/history`;
+  try {
+    const historyQuery = query(
+      collection(db, 'users', workspaceUid, 'history'),
+      where('ownerId', '==', workspaceUid),
+      startAfter(afterDoc),
+      limit(pageSize)
+    );
+    const snapshot = await getDocs(historyQuery);
+    const list = snapshot.docs.map((d) =>
+      mapDocToHistoryEntry(d, workspaceUid)
+    );
+    list.sort((a, b) => {
+      const idDiff = a.id.localeCompare(b.id);
+      if (idDiff !== 0) return idDiff;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+    const lastDoc =
+      snapshot.docs.length > 0
+        ? snapshot.docs[snapshot.docs.length - 1]
+        : null;
+    return {
+      logs: list,
+      lastDoc,
+      hasMore: snapshot.docs.length >= pageSize,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchWorkspaceHistoryCount(
+  workspaceUid: string
+): Promise<number> {
+  const path = `users/${workspaceUid}/history`;
+  try {
+    const countQuery = query(
+      collection(db, 'users', workspaceUid, 'history'),
+      where('ownerId', '==', workspaceUid)
+    );
+    const snap = await getCountFromServer(countQuery);
+    return snap.data().count;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function setGradeScoresLockedDoc(
+  workspaceUid: string,
+  nextMap: Record<GradeLevel, boolean>
 ): Promise<void> {
   const path = `users/${workspaceUid}/settings/assessment`;
   try {
     await updateDoc(doc(db, 'users', workspaceUid, 'settings', 'assessment'), {
-      scoresLocked,
+      scoresLockedByGrade: {
+        '10': Boolean(nextMap[10]),
+        '11': Boolean(nextMap[11]),
+        '12': Boolean(nextMap[12]),
+      },
+      scoresLocked: false,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -13,6 +13,7 @@ import {
   GradeLevel,
   Student,
 } from '../types/academic';
+import { isGradeLocked } from '../services/firestoreSync';
 import { getAssessmentColumns, GRADE_LEVELS } from '../utils/gradeMath';
 
 interface BelumInputViewProps {
@@ -26,7 +27,6 @@ interface BelumInputViewProps {
   ) => void;
   onOpenClassInGradebook: (cls: ClassRoom) => void;
   onOpenClassManagement: () => void;
-  scoresLocked?: boolean;
 }
 
 interface MissingField {
@@ -123,7 +123,6 @@ export const BelumInputView: React.FC<BelumInputViewProps> = ({
   onUpdateScore,
   onOpenClassInGradebook,
   onOpenClassManagement,
-  scoresLocked = false,
 }) => {
   const [gradeFilter, setGradeFilter] = useState<'all' | GradeLevel>('all');
   const [classFilter, setClassFilter] = useState<string>('ALL');
@@ -518,10 +517,10 @@ export const BelumInputView: React.FC<BelumInputViewProps> = ({
                         </td>
                         <td className="px-4 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {scoresLocked ? (
+                            {isGradeLocked(config, group.cls.grade) ? (
                               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
                                 <Lock className="h-3 w-3" />
-                                Nilai terkunci
+                                Nilai Kelas {group.cls.grade} terkunci
                               </span>
                             ) : (
                               entry.missingFields.map((field) => (

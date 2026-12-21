@@ -46,6 +46,7 @@ import {
   getGradeRegressionScope,
   GRADE_LEVELS,
 } from '../utils/gradeMath';
+import { isGradeLocked } from '../services/firestoreSync';
 import { exportGradesToExcel } from '../utils/excelIO';
 
 interface GradeBookViewProps {
@@ -168,6 +169,9 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     setTargetMaxInput('');
     setExactMatchTarget(false);
     setFilterNeedsFix(false);
+    setShowUnlockModal(false);
+    setUnlockPassword('');
+    setUnlockError(null);
     setDebouncedTargets({
       targetAvg: null,
       targetMin: null,
@@ -880,7 +884,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               disabled={!canUndo || scoresLocked}
               title={
                 scoresLocked
-                  ? 'Perubahan nilai sedang dikunci'
+                  ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                   : canUndo
                   ? `Undo (${undoCount}/5) · Ctrl+Z`
                   : 'Tidak ada perubahan untuk dibatalkan'
@@ -896,7 +900,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               disabled={!canRedo || scoresLocked}
               title={
                 scoresLocked
-                  ? 'Perubahan nilai sedang dikunci'
+                  ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                   : canRedo
                   ? `Redo (${redoCount}/5) · Ctrl+Y`
                   : 'Tidak ada perubahan untuk diulang'
@@ -913,13 +917,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               aria-pressed={scoresLocked}
               title={
                 scoresLocked
-                  ? 'Perubahan nilai terkunci · Klik untuk membuka'
-                  : 'Kunci perubahan nilai'
+                  ? `Perubahan nilai Kelas ${selectedGrade} terkunci · Klik untuk membuka`
+                  : `Kunci perubahan nilai Kelas ${selectedGrade}`
               }
               aria-label={
                 scoresLocked
-                  ? 'Buka kunci perubahan nilai'
-                  : 'Kunci perubahan nilai'
+                  ? `Buka kunci perubahan nilai Kelas ${selectedGrade}`
+                  : `Kunci perubahan nilai Kelas ${selectedGrade}`
               }
               className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-50 shrink-0 ${
                 scoresLocked
@@ -1005,6 +1009,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     0
                   );
                 const isActive = selectedGrade === g;
+                const gradeIsLocked = isGradeLocked(config, g);
                 return (
                   <button
                     key={g}
@@ -1012,13 +1017,21 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                     role="tab"
                     aria-selected={isActive}
                     onClick={() => onSelectGrade(g)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       isActive
                         ? 'bg-white text-brand-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Kelas {g} ({countInGrade})
+                    <span>
+                      Kelas {g} ({countInGrade})
+                    </span>
+                    {gradeIsLocked && (
+                      <Lock
+                        className="h-3 w-3 text-amber-600 shrink-0"
+                        aria-label={`Nilai Kelas ${g} terkunci`}
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -1222,7 +1235,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               }
               title={
                 scoresLocked
-                  ? 'Perubahan nilai sedang dikunci'
+                  ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                   : `Tambah kolom nilai UH (Kelas ${selectedGrade})`
               }
               aria-label="Tambah kolom nilai UH"
@@ -1702,7 +1715,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                                 onDoubleClick={(e) => e.stopPropagation()}
                                 title={
                                   scoresLocked
-                                    ? 'Perubahan nilai sedang dikunci'
+                                    ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                                     : `Hapus kolom ${col.shortLabel} beserta nilainya`
                                 }
                                 aria-label={`Hapus kolom ${col.shortLabel}`}
@@ -1727,7 +1740,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                               onDoubleClick={(e) => e.stopPropagation()}
                               title={
                                 scoresLocked
-                                  ? 'Perubahan nilai sedang dikunci'
+                                  ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                                   : `Salin nilai ${col.shortLabel} dari Excel`
                               }
                               aria-label={`Salin nilai ${col.shortLabel} dari Excel`}
@@ -1785,7 +1798,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                         }
                         title={
                           scoresLocked
-                            ? 'Perubahan nilai sedang dikunci'
+                            ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
                             : 'Salin Nilai Sebelumnya dari Excel'
                         }
                         aria-label="Salin Nilai Sebelumnya dari Excel"
@@ -2621,7 +2634,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   id="unlock-scores-title"
                   className="text-base font-semibold text-slate-900"
                 >
-                  Buka Kunci Nilai
+                  Buka Kunci Nilai · Kelas {selectedGrade}
                 </h3>
               </div>
               <button
@@ -2635,8 +2648,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               </button>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              Masukkan password kunci untuk membuka kembali perubahan nilai.
-              Aktivitas ini akan tercatat di menu History.
+              Masukkan password kunci untuk membuka kembali perubahan nilai{' '}
+              <span className="font-medium text-slate-700">
+                Kelas {selectedGrade}
+              </span>
+              . Aktivitas ini akan tercatat di menu History.
             </p>
             <form onSubmit={handleSubmitUnlock} className="mt-4 space-y-3">
               <div className="relative">

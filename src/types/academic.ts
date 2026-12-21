@@ -45,6 +45,7 @@ export interface AssessmentConfig {
   roundingMode?: RoundingMode;
   roundingDecimals?: number;
   scoresLocked?: boolean;
+  scoresLockedByGrade?: Record<GradeLevel, boolean>;
 }
 
 export interface GradeLockConfig {
