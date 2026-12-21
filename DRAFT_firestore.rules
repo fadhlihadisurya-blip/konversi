@@ -89,37 +89,35 @@ service cloud.firestore {
         );
     }
 
+    function hasGradeKeys(m) {
+      return m is map
+        && m.keys().hasAll(['10', '11', '12'])
+        && m.keys().hasOnly(['10', '11', '12']);
+    }
+
     function isValidScoresLockedByGradeMap(lockMap) {
-      return lockMap is map
-        && lockMap.keys().hasAll(['10', '11', '12'])
-        && lockMap.keys().hasOnly(['10', '11', '12'])
+      return hasGradeKeys(lockMap)
         && lockMap['10'] is bool
         && lockMap['11'] is bool
         && lockMap['12'] is bool;
     }
 
     function isValidFormulaByGradeMap(formulaMap) {
-      return formulaMap is map
-        && formulaMap.keys().hasAll(['10', '11', '12'])
-        && formulaMap.keys().hasOnly(['10', '11', '12'])
+      return hasGradeKeys(formulaMap)
         && formulaMap['10'] is string && formulaMap['10'].size() >= 1 && formulaMap['10'].size() <= 300
         && formulaMap['11'] is string && formulaMap['11'].size() >= 1 && formulaMap['11'].size() <= 300
         && formulaMap['12'] is string && formulaMap['12'].size() >= 1 && formulaMap['12'].size() <= 300;
     }
 
     function isValidRoundingModeByGradeMap(modeMap) {
-      return modeMap is map
-        && modeMap.keys().hasAll(['10', '11', '12'])
-        && modeMap.keys().hasOnly(['10', '11', '12'])
+      return hasGradeKeys(modeMap)
         && modeMap['10'] is string && modeMap['10'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
         && modeMap['11'] is string && modeMap['11'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
         && modeMap['12'] is string && modeMap['12'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN'];
     }
 
     function isValidRoundingDecimalsByGradeMap(decMap) {
-      return decMap is map
-        && decMap.keys().hasAll(['10', '11', '12'])
-        && decMap.keys().hasOnly(['10', '11', '12'])
+      return hasGradeKeys(decMap)
         && decMap['10'] is int && decMap['10'] >= 0 && decMap['10'] <= 2
         && decMap['11'] is int && decMap['11'] >= 0 && decMap['11'] <= 2
         && decMap['12'] is int && decMap['12'] >= 0 && decMap['12'] <= 2;

@@ -23,11 +23,19 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     let readableMessage = error.message || 'Terjadi kesalahan pada aplikasi.';
     try {
-      const parsed = JSON.parse(error.message) as { error?: string; path?: string };
+      const parsed = JSON.parse(error.message) as {
+        error?: string;
+        path?: string;
+        operationType?: string;
+        authInfo?: { userId?: string | null };
+      };
       if (parsed?.error) {
-        readableMessage = parsed.path
-          ? `${parsed.error} (path: ${parsed.path})`
-          : parsed.error;
+        const meta: string[] = [];
+        if (parsed.operationType) meta.push(`op: ${parsed.operationType}`);
+        if (parsed.path) meta.push(`path: ${parsed.path}`);
+        if (parsed.authInfo?.userId) meta.push(`uid: ${parsed.authInfo.userId}`);
+        readableMessage =
+          meta.length > 0 ? `${parsed.error} (${meta.join(', ')})` : parsed.error;
       }
     } catch {
       // Non-JSON error message

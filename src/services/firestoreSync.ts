@@ -397,12 +397,24 @@ function sanitizeScopeValue(val: unknown): RegressionGenderScope {
   return val === 'Putra' || val === 'Putri' ? val : 'all';
 }
 
+function sanitizeUhCount(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val)
+    ? Math.max(0, Math.min(12, Math.floor(val)))
+    : 3;
+}
+
+function clampFormulaString(val: unknown, fallback: string, maxChars = 300): string {
+  const raw = typeof val === 'string' ? val.trim() : '';
+  const source = raw || fallback.trim() || '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS';
+  return source.slice(0, maxChars);
+}
+
 function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
   const kkm = clampKkm(config.kkm);
   const uhCountByGrade: Record<'10' | '11' | '12', number> = {
-    '10': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[10] ?? 3))),
-    '11': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[11] ?? 3))),
-    '12': Math.max(0, Math.min(12, Math.floor(config.uhCountByGrade?.[12] ?? 3))),
+    '10': sanitizeUhCount(config.uhCountByGrade?.[10]),
+    '11': sanitizeUhCount(config.uhCountByGrade?.[11]),
+    '12': sanitizeUhCount(config.uhCountByGrade?.[12]),
   };
 
   const uhTitlesByGrade: Record<'10' | '11' | '12', Record<string, string>> = {
@@ -451,27 +463,15 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
       ? Math.max(0, Math.min(2, Math.floor(val)))
       : 0;
 
-  const fallbackFormula = clampString(
-    config.formula || INITIAL_CONFIG.formula,
+  const fallbackFormula = clampFormulaString(
+    config.formula,
     INITIAL_CONFIG.formula,
     300
   );
   const formulaByGrade: Record<'10' | '11' | '12', string> = {
-    '10': clampString(
-      config.formulaByGrade?.[10] ?? fallbackFormula,
-      fallbackFormula,
-      300
-    ),
-    '11': clampString(
-      config.formulaByGrade?.[11] ?? fallbackFormula,
-      fallbackFormula,
-      300
-    ),
-    '12': clampString(
-      config.formulaByGrade?.[12] ?? fallbackFormula,
-      fallbackFormula,
-      300
-    ),
+    '10': clampFormulaString(config.formulaByGrade?.[10], fallbackFormula, 300),
+    '11': clampFormulaString(config.formulaByGrade?.[11], fallbackFormula, 300),
+    '12': clampFormulaString(config.formulaByGrade?.[12], fallbackFormula, 300),
   };
 
   const validRounding = sanitizeRoundingMode(config.roundingMode);
