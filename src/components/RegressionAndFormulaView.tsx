@@ -12,6 +12,9 @@ import {
   buildDefaultFormula,
   formatScore,
   getAssessmentColumns,
+  getGradeFormula,
+  getGradeRoundingDecimals,
+  getGradeRoundingMode,
   GRADE_LEVELS,
   validateFormula,
 } from '../utils/gradeMath';
@@ -65,8 +68,63 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
     [config, selectedGrade]
   );
   const currentUhCount = config.uhCountByGrade?.[selectedGrade] ?? 3;
-  const activeRoundingMode: RoundingMode = config.roundingMode ?? 'none';
-  const activeRoundingDecimals = config.roundingDecimals ?? 0;
+  const activeFormula = getGradeFormula(config, selectedGrade);
+  const activeRoundingMode: RoundingMode = getGradeRoundingMode(
+    config,
+    selectedGrade
+  );
+  const activeRoundingDecimals = getGradeRoundingDecimals(
+    config,
+    selectedGrade
+  );
+
+  const updateGradeFormula = (nextFormula: string) => {
+    onUpdateConfig((prev) => {
+      const nextByGrade: Record<GradeLevel, string> = {
+        10: getGradeFormula(prev, 10),
+        11: getGradeFormula(prev, 11),
+        12: getGradeFormula(prev, 12),
+        [selectedGrade]: nextFormula,
+      };
+      return {
+        ...prev,
+        formula: nextByGrade[10],
+        formulaByGrade: nextByGrade,
+      };
+    });
+  };
+
+  const updateGradeRoundingMode = (nextMode: RoundingMode) => {
+    onUpdateConfig((prev) => {
+      const nextByGrade: Record<GradeLevel, RoundingMode> = {
+        10: getGradeRoundingMode(prev, 10),
+        11: getGradeRoundingMode(prev, 11),
+        12: getGradeRoundingMode(prev, 12),
+        [selectedGrade]: nextMode,
+      };
+      return {
+        ...prev,
+        roundingMode: nextByGrade[10],
+        roundingModeByGrade: nextByGrade,
+      };
+    });
+  };
+
+  const updateGradeRoundingDecimals = (nextDecimals: number) => {
+    onUpdateConfig((prev) => {
+      const nextByGrade: Record<GradeLevel, number> = {
+        10: getGradeRoundingDecimals(prev, 10),
+        11: getGradeRoundingDecimals(prev, 11),
+        12: getGradeRoundingDecimals(prev, 12),
+        [selectedGrade]: nextDecimals,
+      };
+      return {
+        ...prev,
+        roundingDecimals: nextByGrade[10],
+        roundingDecimalsByGrade: nextByGrade,
+      };
+    });
+  };
 
   const gradeClasses = useMemo(
     () => classes.filter((c) => c.grade === selectedGrade),
@@ -79,32 +137,46 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
   }, [gradeClasses, students]);
 
   const formulaValidation = useMemo(
-    () => validateFormula(config.formula, config, selectedGrade),
-    [config, selectedGrade]
+    () => validateFormula(activeFormula, config, selectedGrade),
+    [activeFormula, config, selectedGrade]
   );
 
   const insertTokenToFormula = (token: string) => {
     onUpdateConfig((prev) => {
-      const current = prev.formula.trim();
+      const current = getGradeFormula(prev, selectedGrade).trim();
       const separator =
         current === '' || /[+\-*/(,]$/.test(current) ? '' : ' + ';
+      const nextByGrade: Record<GradeLevel, string> = {
+        10: getGradeFormula(prev, 10),
+        11: getGradeFormula(prev, 11),
+        12: getGradeFormula(prev, 12),
+        [selectedGrade]: `${current}${separator}${token}`,
+      };
       return {
         ...prev,
-        formula: `${current}${separator}${token}`,
+        formula: nextByGrade[10],
+        formulaByGrade: nextByGrade,
       };
     });
   };
 
   const wrapFormulaWithRounding = (fnName: 'ROUND' | 'ROUNDUP' | 'ROUNDDOWN') => {
     onUpdateConfig((prev) => {
-      const inner = prev.formula
+      const inner = getGradeFormula(prev, selectedGrade)
         .trim()
         .replace(/^(ROUND|ROUNDUP|ROUNDDOWN)\((.*),\s*\d+\)$/i, '$2')
         .trim();
       const base = inner || buildDefaultFormula(prev, selectedGrade);
+      const nextByGrade: Record<GradeLevel, string> = {
+        10: getGradeFormula(prev, 10),
+        11: getGradeFormula(prev, 11),
+        12: getGradeFormula(prev, 12),
+        [selectedGrade]: `${fnName}(${base}, ${activeRoundingDecimals})`,
+      };
       return {
         ...prev,
-        formula: `${fnName}(${base}, ${activeRoundingDecimals})`,
+        formula: nextByGrade[10],
+        formulaByGrade: nextByGrade,
       };
     });
   };
@@ -195,21 +267,18 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Formula Nilai Akhir
+              Formula Nilai Akhir · Kelas {selectedGrade}
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Formula diterapkan pada nilai hasil konversi untuk menghitung kolom{' '}
+              Formula ini berlaku khusus untuk tingkat{' '}
+              <strong className="text-slate-700">Kelas {selectedGrade}</strong>{' '}
+              dan dihitung dari nilai hasil konversi ke kolom{' '}
               <strong className="text-slate-700">Nilai Akhir</strong>.
             </p>
           </div>
           <button
             type="button"
-            onClick={() =>
-              onUpdateConfig((prev) => ({
-                ...prev,
-                formula: buildDefaultFormula(prev, selectedGrade),
-              }))
-            }
+            onClick={() => updateGradeFormula(buildDefaultFormula(config, selectedGrade))}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -227,10 +296,8 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
           <input
             id="formula-input"
             type="text"
-            value={config.formula}
-            onChange={(e) =>
-              onUpdateConfig((prev) => ({ ...prev, formula: e.target.value }))
-            }
+            value={activeFormula}
+            onChange={(e) => updateGradeFormula(e.target.value)}
             placeholder="Contoh: 0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS"
             className={`w-full rounded-lg border px-3.5 py-2.5 font-mono text-sm text-slate-900 outline-none transition-colors ${
               formulaValidation.valid
@@ -243,7 +310,7 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
             {formulaValidation.valid ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-700">
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                Formula valid dan aktif menghitung seluruh tabel nilai.
+                Formula valid dan aktif menghitung seluruh nilai Kelas {selectedGrade}.
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-red-700">
@@ -309,9 +376,7 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
               <button
                 key={preset.label}
                 type="button"
-                onClick={() =>
-                  onUpdateConfig((prev) => ({ ...prev, formula: preset.formula }))
-                }
+                onClick={() => updateGradeFormula(preset.formula)}
                 className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50/50 hover:text-brand-800"
               >
                 {preset.label}
@@ -326,11 +391,12 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
         <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Pembulatan Nilai Akhir
+              Pembulatan Nilai Akhir · Kelas {selectedGrade}
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Pilih metode pembulatan otomatis untuk kolom{' '}
-              <strong className="text-slate-700">Nilai Akhir</strong> pada Buku Nilai dan ekspor Excel.
+              Pilih metode pembulatan otomatis khusus untuk{' '}
+              <strong className="text-slate-700">Nilai Akhir Kelas {selectedGrade}</strong>{' '}
+              pada Buku Nilai dan ekspor Excel.
             </p>
           </div>
 
@@ -350,12 +416,7 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
                     key={opt.value}
                     type="button"
                     disabled={activeRoundingMode === 'none'}
-                    onClick={() =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        roundingDecimals: opt.value,
-                      }))
-                    }
+                    onClick={() => updateGradeRoundingDecimals(opt.value)}
                     className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed disabled:opacity-45 ${
                       isSelected && activeRoundingMode !== 'none'
                         ? 'bg-white text-brand-700 shadow-xs'
@@ -377,12 +438,7 @@ export const RegressionAndFormulaView: React.FC<RegressionAndFormulaViewProps> =
               <button
                 key={opt.mode}
                 type="button"
-                onClick={() =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    roundingMode: opt.mode,
-                  }))
-                }
+                onClick={() => updateGradeRoundingMode(opt.mode)}
                 aria-pressed={isActive}
                 className={`flex flex-col items-start rounded-lg border p-4 text-left transition-colors ${
                   isActive

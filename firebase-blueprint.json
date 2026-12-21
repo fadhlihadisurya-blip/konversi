@@ -145,7 +145,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 300,
-          "description": "Final score formula expression."
+          "description": "Legacy default final score formula expression (fallback when formulaByGrade is absent)."
+        },
+        "formulaByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to final score formula expressions."
         },
         "kkm": {
           "type": "number",
@@ -175,11 +179,19 @@
           "type": "string",
           "enum": ["none", "ROUND", "ROUNDUP", "ROUNDDOWN"],
           "maxLength": 16,
-          "description": "Rounding mode for final grade."
+          "description": "Legacy default rounding mode for final grade (fallback when roundingModeByGrade is absent)."
+        },
+        "roundingModeByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to rounding modes ('none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN')."
         },
         "roundingDecimals": {
           "type": "number",
-          "description": "Decimal places for rounding (0..2)."
+          "description": "Legacy default decimal places for rounding (0..2, fallback when roundingDecimalsByGrade is absent)."
+        },
+        "roundingDecimalsByGrade": {
+          "type": "object",
+          "description": "Map of grade keys ('10', '11', '12') to integer decimal places for rounding (0..2)."
         },
         "scoresLocked": {
           "type": "boolean",

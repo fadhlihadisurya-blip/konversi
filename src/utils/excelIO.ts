@@ -15,7 +15,10 @@ import {
   computeRecommendation,
   findDuplicateStudent,
   getAssessmentColumns,
+  getGradeFormula,
   getGradeRegressionBounds,
+  getGradeRoundingDecimals,
+  getGradeRoundingMode,
   GRADE_LEVELS,
   inferGradeFromClassName,
   normalizeText,
@@ -154,20 +157,29 @@ export function exportGradesToExcel(
       }
     }
 
-    regData.push({
-      Tingkat: 'Semua',
-      Komponen: 'FORMULA',
-      Keterangan: 'Formula Nilai Akhir',
-      'Regresi Aktif': 'Aktif',
-      'Min Asli': '-',
-      'Maks Asli': '-',
-      'Rata-rata Asli': '-',
-      'Batas Bawah Aktif': config.kkm,
-      'Batas Atas Aktif': 100,
-      'Rekomendasi Bawah': config.kkm,
-      'Rekomendasi Atas': 100,
-      'Catatan Rekomendasi': config.formula,
-    });
+    for (const grade of GRADE_LEVELS) {
+      const gFormula = getGradeFormula(config, grade);
+      const gMode = getGradeRoundingMode(config, grade);
+      const gDec = getGradeRoundingDecimals(config, grade);
+      const roundingNote =
+        gMode === 'none'
+          ? ''
+          : ` | Pembulatan: ${gMode} (${gDec} desimal)`;
+      regData.push({
+        Tingkat: `Kelas ${grade}`,
+        Komponen: 'FORMULA',
+        Keterangan: `Formula Nilai Akhir Kelas ${grade}`,
+        'Regresi Aktif': 'Aktif',
+        'Min Asli': '-',
+        'Maks Asli': '-',
+        'Rata-rata Asli': '-',
+        'Batas Bawah Aktif': config.kkm,
+        'Batas Atas Aktif': 100,
+        'Rekomendasi Bawah': config.kkm,
+        'Rekomendasi Atas': 100,
+        'Catatan Rekomendasi': `${gFormula}${roundingNote}`,
+      });
+    }
 
     const wsReg = XLSX.utils.json_to_sheet(regData);
     wsReg['!cols'] = [

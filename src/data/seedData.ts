@@ -44,9 +44,24 @@ export const INITIAL_CONFIG: AssessmentConfig = {
   hasPTS: true,
   hasPAS: true,
   formula: '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS',
+  formulaByGrade: {
+    10: '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS',
+    11: '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS',
+    12: '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS',
+  },
   kkm: 75,
   roundingMode: 'none',
+  roundingModeByGrade: {
+    10: 'none',
+    11: 'none',
+    12: 'none',
+  },
   roundingDecimals: 0,
+  roundingDecimalsByGrade: {
+    10: 0,
+    11: 0,
+    12: 0,
+  },
   uhTitlesByGrade: {
     10: { UH1: 'UH 1', UH2: 'UH 2', UH3: 'UH 3' },
     11: { UH1: 'UH 1', UH2: 'UH 2', UH3: 'UH 3' },

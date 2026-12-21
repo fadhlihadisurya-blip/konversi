@@ -42,8 +42,11 @@ import {
   getAssessmentColumns,
   getClassGender,
   getEffectiveStudentRegressionBounds,
+  getGradeFormula,
   getGradeRegressionBounds,
   getGradeRegressionScope,
+  getGradeRoundingDecimals,
+  getGradeRoundingMode,
   GRADE_LEVELS,
 } from '../utils/gradeMath';
 import { isGradeLocked } from '../services/firestoreSync';
@@ -315,6 +318,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     [config, selectedGrade]
   );
 
+  const activeGradeFormula = getGradeFormula(config, selectedGrade);
+  const activeRoundingMode = getGradeRoundingMode(config, selectedGrade);
+  const activeRoundingDecimals = getGradeRoundingDecimals(config, selectedGrade);
+  const finalScoreDecimals =
+    activeRoundingMode !== 'none' ? activeRoundingDecimals : 1;
+
   const gradeClasses = useMemo(
     () => classes.filter((c) => c.grade === selectedGrade),
     [classes, selectedGrade]
@@ -387,13 +396,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   }, [computedRows, searchQuery, filterNeedsFix]);
 
   const handleCopyFinalScores = async () => {
-    const decimals =
-      config.roundingMode && config.roundingMode !== 'none'
-        ? config.roundingDecimals ?? 0
-        : 1;
     const text = filteredRows
       .map((row) =>
-        row.nilaiAkhir === null ? '' : formatScore(row.nilaiAkhir, decimals)
+        row.nilaiAkhir === null
+          ? ''
+          : formatScore(row.nilaiAkhir, finalScoreDecimals)
       )
       .join('\n');
 
@@ -587,10 +594,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     };
   }, [gradeClasses, gradeComputedRows]);
 
-  const raportDecimals =
-    config.roundingMode && config.roundingMode !== 'none'
-      ? config.roundingDecimals ?? 0
-      : 1;
+  const raportDecimals = finalScoreDecimals;
 
   const handleQuickExport = () => {
     const label = isAllClassesSelected
@@ -962,13 +966,13 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono text-slate-600">
-            Formula: {config.formula}
+            Formula: {activeGradeFormula}
           </span>
-          {config.roundingMode && config.roundingMode !== 'none' && (
+          {activeRoundingMode !== 'none' && (
             <>
               <span aria-hidden="true">·</span>
               <span className="font-mono text-brand-700">
-                Pembulatan: {config.roundingMode} ({config.roundingDecimals ?? 0} desimal)
+                Pembulatan: {activeRoundingMode} ({activeRoundingDecimals} desimal)
               </span>
             </>
           )}
@@ -1917,12 +1921,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                               : 'text-red-700'
                           }`}
                         >
-                          {formatScore(
-                            row.nilaiAkhir,
-                            config.roundingMode && config.roundingMode !== 'none'
-                              ? config.roundingDecimals ?? 0
-                              : 1
-                          )}
+                          {formatScore(row.nilaiAkhir, finalScoreDecimals)}
                         </span>
                       </td>
 
@@ -2019,18 +2018,8 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                           {summaryStats.avgFinal.toFixed(1)}
                         </div>
                         <div className="text-[10px] text-brand-600">
-                          {formatScore(
-                            summaryStats.minFinal,
-                            config.roundingMode && config.roundingMode !== 'none'
-                              ? config.roundingDecimals ?? 0
-                              : 1
-                          )}–
-                          {formatScore(
-                            summaryStats.maxFinal,
-                            config.roundingMode && config.roundingMode !== 'none'
-                              ? config.roundingDecimals ?? 0
-                              : 1
-                          )}
+                          {formatScore(summaryStats.minFinal, finalScoreDecimals)}–
+                          {formatScore(summaryStats.maxFinal, finalScoreDecimals)}
                         </div>
                       </div>
                     ) : (

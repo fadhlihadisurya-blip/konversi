@@ -181,6 +181,18 @@ function parseLegacyLocalStorageData(): {
         typeof parsed.uhCount === 'number' ? parsed.uhCount : 3;
       const legacyUhTitles = parsed.uhTitles ?? {};
 
+      const legacyFormula = parsed.formula || INITIAL_CONFIG.formula;
+      const legacyRoundingMode: RoundingMode =
+        parsed.roundingMode === 'ROUND' ||
+        parsed.roundingMode === 'ROUNDUP' ||
+        parsed.roundingMode === 'ROUNDDOWN'
+          ? parsed.roundingMode
+          : 'none';
+      const legacyRoundingDecimals =
+        typeof parsed.roundingDecimals === 'number'
+          ? Math.max(0, Math.min(2, Math.floor(parsed.roundingDecimals)))
+          : 0;
+
       config = {
         uhCountByGrade: {
           10: parsed.uhCountByGrade?.[10] ?? legacyUhCount,
@@ -195,7 +207,12 @@ function parseLegacyLocalStorageData(): {
           typeof parsed.hasPAS === 'boolean'
             ? parsed.hasPAS
             : INITIAL_CONFIG.hasPAS,
-        formula: parsed.formula || INITIAL_CONFIG.formula,
+        formula: legacyFormula,
+        formulaByGrade: {
+          10: parsed.formulaByGrade?.[10] || legacyFormula,
+          11: parsed.formulaByGrade?.[11] || legacyFormula,
+          12: parsed.formulaByGrade?.[12] || legacyFormula,
+        },
         kkm,
         uhTitlesByGrade: {
           10: parsed.uhTitlesByGrade?.[10] ?? {
@@ -225,16 +242,18 @@ function parseLegacyLocalStorageData(): {
             ...legacyCols,
           },
         },
-        roundingMode:
-          parsed.roundingMode === 'ROUND' ||
-          parsed.roundingMode === 'ROUNDUP' ||
-          parsed.roundingMode === 'ROUNDDOWN'
-            ? parsed.roundingMode
-            : 'none',
-        roundingDecimals:
-          typeof parsed.roundingDecimals === 'number'
-            ? Math.max(0, Math.min(2, Math.floor(parsed.roundingDecimals)))
-            : 0,
+        roundingMode: legacyRoundingMode,
+        roundingModeByGrade: {
+          10: parsed.roundingModeByGrade?.[10] ?? legacyRoundingMode,
+          11: parsed.roundingModeByGrade?.[11] ?? legacyRoundingMode,
+          12: parsed.roundingModeByGrade?.[12] ?? legacyRoundingMode,
+        },
+        roundingDecimals: legacyRoundingDecimals,
+        roundingDecimalsByGrade: {
+          10: parsed.roundingDecimalsByGrade?.[10] ?? legacyRoundingDecimals,
+          11: parsed.roundingDecimalsByGrade?.[11] ?? legacyRoundingDecimals,
+          12: parsed.roundingDecimalsByGrade?.[12] ?? legacyRoundingDecimals,
+        },
       };
     }
   } catch {
@@ -424,35 +443,74 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
     '12': sanitizeScopeValue(config.regressionScopeByGrade?.[12]),
   };
 
-  const validRounding: RoundingMode =
-    config.roundingMode === 'ROUND' ||
-    config.roundingMode === 'ROUNDUP' ||
-    config.roundingMode === 'ROUNDDOWN'
-      ? config.roundingMode
-      : 'none';
+  const sanitizeRoundingMode = (val: unknown): RoundingMode =>
+    val === 'ROUND' || val === 'ROUNDUP' || val === 'ROUNDDOWN' ? val : 'none';
+
+  const sanitizeRoundingDecimals = (val: unknown): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(0, Math.min(2, Math.floor(val)))
+      : 0;
+
+  const fallbackFormula = clampString(
+    config.formula || INITIAL_CONFIG.formula,
+    INITIAL_CONFIG.formula,
+    300
+  );
+  const formulaByGrade: Record<'10' | '11' | '12', string> = {
+    '10': clampString(
+      config.formulaByGrade?.[10] ?? fallbackFormula,
+      fallbackFormula,
+      300
+    ),
+    '11': clampString(
+      config.formulaByGrade?.[11] ?? fallbackFormula,
+      fallbackFormula,
+      300
+    ),
+    '12': clampString(
+      config.formulaByGrade?.[12] ?? fallbackFormula,
+      fallbackFormula,
+      300
+    ),
+  };
+
+  const validRounding = sanitizeRoundingMode(config.roundingMode);
+  const roundingModeByGrade: Record<'10' | '11' | '12', RoundingMode> = {
+    '10': sanitizeRoundingMode(config.roundingModeByGrade?.[10] ?? validRounding),
+    '11': sanitizeRoundingMode(config.roundingModeByGrade?.[11] ?? validRounding),
+    '12': sanitizeRoundingMode(config.roundingModeByGrade?.[12] ?? validRounding),
+  };
+
+  const validDecimals = sanitizeRoundingDecimals(config.roundingDecimals);
+  const roundingDecimalsByGrade: Record<'10' | '11' | '12', number> = {
+    '10': sanitizeRoundingDecimals(
+      config.roundingDecimalsByGrade?.[10] ?? validDecimals
+    ),
+    '11': sanitizeRoundingDecimals(
+      config.roundingDecimalsByGrade?.[11] ?? validDecimals
+    ),
+    '12': sanitizeRoundingDecimals(
+      config.roundingDecimalsByGrade?.[12] ?? validDecimals
+    ),
+  };
 
   return {
     ownerId,
     uhCountByGrade,
     hasPTS: Boolean(config.hasPTS),
     hasPAS: Boolean(config.hasPAS),
-    formula: clampString(
-      config.formula || INITIAL_CONFIG.formula,
-      INITIAL_CONFIG.formula,
-      300
-    ),
+    formula: formulaByGrade['10'],
+    formulaByGrade,
     kkm,
     uhTitlesByGrade,
     regressionByGrade,
     regressionScopeByGrade,
     regressionByGradePutra,
     regressionByGradePutri,
-    roundingMode: validRounding,
-    roundingDecimals:
-      typeof config.roundingDecimals === 'number' &&
-      Number.isFinite(config.roundingDecimals)
-        ? Math.max(0, Math.min(2, Math.floor(config.roundingDecimals)))
-        : 0,
+    roundingMode: roundingModeByGrade['10'],
+    roundingModeByGrade,
+    roundingDecimals: roundingDecimalsByGrade['10'],
+    roundingDecimalsByGrade,
   };
 }
 
@@ -503,6 +561,67 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
         12: legacyLocked,
       };
 
+  const legacyFormula =
+    typeof data.formula === 'string' && data.formula
+      ? data.formula
+      : INITIAL_CONFIG.formula;
+  const rawFormulaByGrade = (data.formulaByGrade ?? null) as Record<
+    string,
+    unknown
+  > | null;
+  const formulaByGrade: Record<GradeLevel, string> = {
+    10:
+      typeof rawFormulaByGrade?.['10'] === 'string' && rawFormulaByGrade['10']
+        ? rawFormulaByGrade['10']
+        : legacyFormula,
+    11:
+      typeof rawFormulaByGrade?.['11'] === 'string' && rawFormulaByGrade['11']
+        ? rawFormulaByGrade['11']
+        : legacyFormula,
+    12:
+      typeof rawFormulaByGrade?.['12'] === 'string' && rawFormulaByGrade['12']
+        ? rawFormulaByGrade['12']
+        : legacyFormula,
+  };
+
+  const toRoundingMode = (val: unknown): RoundingMode =>
+    val === 'ROUND' || val === 'ROUNDUP' || val === 'ROUNDDOWN' ? val : 'none';
+  const legacyRoundingMode = toRoundingMode(roundingMode);
+  const rawRoundingModeByGrade = (data.roundingModeByGrade ?? null) as Record<
+    string,
+    unknown
+  > | null;
+  const roundingModeByGrade: Record<GradeLevel, RoundingMode> = {
+    10: rawRoundingModeByGrade
+      ? toRoundingMode(rawRoundingModeByGrade['10'])
+      : legacyRoundingMode,
+    11: rawRoundingModeByGrade
+      ? toRoundingMode(rawRoundingModeByGrade['11'])
+      : legacyRoundingMode,
+    12: rawRoundingModeByGrade
+      ? toRoundingMode(rawRoundingModeByGrade['12'])
+      : legacyRoundingMode,
+  };
+
+  const toRoundingDecimals = (val: unknown): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(0, Math.min(2, Math.floor(val)))
+      : 0;
+  const legacyRoundingDecimals = toRoundingDecimals(data.roundingDecimals);
+  const rawRoundingDecimalsByGrade = (data.roundingDecimalsByGrade ??
+    null) as Record<string, unknown> | null;
+  const roundingDecimalsByGrade: Record<GradeLevel, number> = {
+    10: rawRoundingDecimalsByGrade
+      ? toRoundingDecimals(rawRoundingDecimalsByGrade['10'])
+      : legacyRoundingDecimals,
+    11: rawRoundingDecimalsByGrade
+      ? toRoundingDecimals(rawRoundingDecimalsByGrade['11'])
+      : legacyRoundingDecimals,
+    12: rawRoundingDecimalsByGrade
+      ? toRoundingDecimals(rawRoundingDecimalsByGrade['12'])
+      : legacyRoundingDecimals,
+  };
+
   return {
     uhCountByGrade: {
       10: typeof rawUhCount['10'] === 'number' ? rawUhCount['10'] : 3,
@@ -511,10 +630,8 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
     },
     hasPTS: typeof data.hasPTS === 'boolean' ? data.hasPTS : true,
     hasPAS: typeof data.hasPAS === 'boolean' ? data.hasPAS : true,
-    formula:
-      typeof data.formula === 'string' && data.formula
-        ? data.formula
-        : INITIAL_CONFIG.formula,
+    formula: legacyFormula,
+    formulaByGrade,
     kkm: typeof data.kkm === 'number' ? data.kkm : INITIAL_CONFIG.kkm,
     uhTitlesByGrade: {
       10: rawTitles['10'] ?? INITIAL_CONFIG.uhTitlesByGrade[10],
@@ -537,14 +654,10 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
       11: rawRegPutri['11'] ?? baseReg[11],
       12: rawRegPutri['12'] ?? baseReg[12],
     },
-    roundingMode:
-      roundingMode === 'ROUND' ||
-      roundingMode === 'ROUNDUP' ||
-      roundingMode === 'ROUNDDOWN'
-        ? roundingMode
-        : 'none',
-    roundingDecimals:
-      typeof data.roundingDecimals === 'number' ? data.roundingDecimals : 0,
+    roundingMode: legacyRoundingMode,
+    roundingModeByGrade,
+    roundingDecimals: legacyRoundingDecimals,
+    roundingDecimalsByGrade,
     scoresLocked: legacyLocked,
     scoresLockedByGrade,
   };
@@ -1664,6 +1777,7 @@ export async function saveConfigDoc(
       hasPTS: payload.hasPTS,
       hasPAS: payload.hasPAS,
       formula: payload.formula,
+      formulaByGrade: payload.formulaByGrade,
       kkm: payload.kkm,
       uhTitlesByGrade: payload.uhTitlesByGrade,
       regressionByGrade: payload.regressionByGrade,
@@ -1671,7 +1785,9 @@ export async function saveConfigDoc(
       regressionByGradePutra: payload.regressionByGradePutra,
       regressionByGradePutri: payload.regressionByGradePutri,
       roundingMode: payload.roundingMode,
+      roundingModeByGrade: payload.roundingModeByGrade,
       roundingDecimals: payload.roundingDecimals,
+      roundingDecimalsByGrade: payload.roundingDecimalsByGrade,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

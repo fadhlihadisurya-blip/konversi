@@ -36,6 +36,7 @@ export interface AssessmentConfig {
   hasPTS: boolean;
   hasPAS: boolean;
   formula: string;
+  formulaByGrade?: Record<GradeLevel, string>;
   kkm: number;
   uhTitlesByGrade: Record<GradeLevel, Record<string, string>>;
   regressionByGrade: Record<GradeLevel, Record<string, RegressionBounds>>;
@@ -43,7 +44,9 @@ export interface AssessmentConfig {
   regressionByGradePutra?: Record<GradeLevel, Record<string, RegressionBounds>>;
   regressionByGradePutri?: Record<GradeLevel, Record<string, RegressionBounds>>;
   roundingMode?: RoundingMode;
+  roundingModeByGrade?: Record<GradeLevel, RoundingMode>;
   roundingDecimals?: number;
+  roundingDecimalsByGrade?: Record<GradeLevel, number>;
   scoresLocked?: boolean;
   scoresLockedByGrade?: Record<GradeLevel, boolean>;
 }

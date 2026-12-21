@@ -42,6 +42,7 @@ import {
   GradeLockConfig,
   HistoryActor,
   RegressionBounds,
+  RoundingMode,
   Student,
   UserAccountProfile,
 } from './types/academic';
@@ -53,6 +54,9 @@ import {
   findDuplicateStudent,
   getAssessmentColumns,
   getDefaultBoundsForColumn,
+  getGradeFormula,
+  getGradeRoundingDecimals,
+  getGradeRoundingMode,
   GRADE_LEVELS,
 } from './utils/gradeMath';
 import { GradeBookView } from './components/GradeBookView';
@@ -207,28 +211,32 @@ export default function App() {
     if (prev.kkm !== next.kkm) {
       notes.push(`KKM: ${prev.kkm} → ${next.kkm}`);
     }
-    if (prev.formula !== next.formula) {
-      notes.push('Formula nilai akhir diperbarui');
-    }
     if (prev.hasPTS !== next.hasPTS) {
       notes.push(`PTS ${next.hasPTS ? 'diaktifkan' : 'dinonaktifkan'}`);
     }
     if (prev.hasPAS !== next.hasPAS) {
       notes.push(`PAS ${next.hasPAS ? 'diaktifkan' : 'dinonaktifkan'}`);
     }
-    if (
-      prev.roundingMode !== next.roundingMode ||
-      prev.roundingDecimals !== next.roundingDecimals
-    ) {
-      const mode = next.roundingMode ?? 'none';
-      notes.push(
-        mode === 'none'
-          ? 'Pembulatan dinonaktifkan'
-          : `Pembulatan: ${mode} (${next.roundingDecimals ?? 0} desimal)`
-      );
-    }
 
     for (const g of GRADE_LEVELS) {
+      const pFormula = getGradeFormula(prev, g);
+      const nFormula = getGradeFormula(next, g);
+      if (pFormula !== nFormula) {
+        target = `Formula · Kelas ${g}`;
+        notes.push(`Formula nilai akhir Kelas ${g} diperbarui`);
+      }
+      const pMode = getGradeRoundingMode(prev, g);
+      const nMode = getGradeRoundingMode(next, g);
+      const pDec = getGradeRoundingDecimals(prev, g);
+      const nDec = getGradeRoundingDecimals(next, g);
+      if (pMode !== nMode || pDec !== nDec) {
+        target = `Pembulatan · Kelas ${g}`;
+        notes.push(
+          nMode === 'none'
+            ? `Pembulatan Kelas ${g} dinonaktifkan`
+            : `Pembulatan Kelas ${g}: ${nMode} (${nDec} desimal)`
+        );
+      }
       const pCount = prev.uhCountByGrade?.[g] ?? 0;
       const nCount = next.uhCountByGrade?.[g] ?? 0;
       if (pCount !== nCount) {
@@ -755,12 +763,31 @@ export default function App() {
 
     const toggledExam =
       next.hasPTS !== prev.hasPTS || next.hasPAS !== prev.hasPAS;
-    const wasDefaultFormula =
-      prev.formula === buildDefaultFormula(prev, selectedGrade);
-    const resolvedFormula =
-      toggledExam && wasDefaultFormula
-        ? buildDefaultFormula(next, selectedGrade)
-        : next.formula || buildDefaultFormula(next, selectedGrade);
+
+    const nextFormulaByGrade: Record<GradeLevel, string> = {
+      10: getGradeFormula(next, 10),
+      11: getGradeFormula(next, 11),
+      12: getGradeFormula(next, 12),
+    };
+    const nextRoundingModeByGrade: Record<GradeLevel, RoundingMode> = {
+      10: getGradeRoundingMode(next, 10),
+      11: getGradeRoundingMode(next, 11),
+      12: getGradeRoundingMode(next, 12),
+    };
+    const nextRoundingDecimalsByGrade: Record<GradeLevel, number> = {
+      10: getGradeRoundingDecimals(next, 10),
+      11: getGradeRoundingDecimals(next, 11),
+      12: getGradeRoundingDecimals(next, 12),
+    };
+
+    for (const grade of GRADE_LEVELS) {
+      const prevGradeFormula = getGradeFormula(prev, grade);
+      const wasDefaultFormula =
+        prevGradeFormula === buildDefaultFormula(prev, grade);
+      if (toggledExam && wasDefaultFormula) {
+        nextFormulaByGrade[grade] = buildDefaultFormula(next, grade);
+      }
+    }
 
     return {
       ...next,
@@ -769,7 +796,12 @@ export default function App() {
       regressionScopeByGrade: nextRegressionScopeByGrade,
       regressionByGradePutra: nextRegressionByGradePutra,
       regressionByGradePutri: nextRegressionByGradePutri,
-      formula: resolvedFormula,
+      formula: nextFormulaByGrade[10],
+      formulaByGrade: nextFormulaByGrade,
+      roundingMode: nextRoundingModeByGrade[10],
+      roundingModeByGrade: nextRoundingModeByGrade,
+      roundingDecimals: nextRoundingDecimalsByGrade[10],
+      roundingDecimalsByGrade: nextRoundingDecimalsByGrade,
     };
   };
 
@@ -828,7 +860,11 @@ export default function App() {
         }
       }
       const configKey = changedKeys.sort().join(',');
-      const shouldCoalesce = configKey === 'formula' || configKey === 'kkm';
+      const shouldCoalesce =
+        configKey === 'formula' ||
+        configKey === 'formulaByGrade' ||
+        configKey === 'formula,formulaByGrade' ||
+        configKey === 'kkm';
       pushHistoryEntry(
         {
           beforeConfig: cloneConfigSnapshot(prev),

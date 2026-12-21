@@ -177,6 +177,51 @@ export function getEffectiveStudentRegressionBounds(
   return getGradeRegressionBounds(config, grade, colKey, classGender);
 }
 
+export function getGradeFormula(
+  config: AssessmentConfig,
+  grade: GradeLevel
+): string {
+  const perGrade = config.formulaByGrade?.[grade];
+  if (typeof perGrade === 'string') {
+    return perGrade;
+  }
+  return config.formula || '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS';
+}
+
+export function getGradeRoundingMode(
+  config: AssessmentConfig,
+  grade: GradeLevel
+): RoundingMode {
+  const perGrade = config.roundingModeByGrade?.[grade];
+  if (
+    perGrade === 'none' ||
+    perGrade === 'ROUND' ||
+    perGrade === 'ROUNDUP' ||
+    perGrade === 'ROUNDDOWN'
+  ) {
+    return perGrade;
+  }
+  const legacy = config.roundingMode;
+  return legacy === 'ROUND' || legacy === 'ROUNDUP' || legacy === 'ROUNDDOWN'
+    ? legacy
+    : 'none';
+}
+
+export function getGradeRoundingDecimals(
+  config: AssessmentConfig,
+  grade: GradeLevel
+): number {
+  const perGrade = config.roundingDecimalsByGrade?.[grade];
+  if (typeof perGrade === 'number' && Number.isFinite(perGrade)) {
+    return Math.max(0, Math.min(2, Math.floor(perGrade)));
+  }
+  const legacy = config.roundingDecimals;
+  if (typeof legacy === 'number' && Number.isFinite(legacy)) {
+    return Math.max(0, Math.min(2, Math.floor(legacy)));
+  }
+  return 0;
+}
+
 export function computeColumnStats(students: Student[], colKey: string): ColumnStats {
   const values = students
     .map((s) => s.scores[colKey])
@@ -740,9 +785,10 @@ export function computeStudentRows(
       typeof rawPrev === 'number' && Number.isFinite(rawPrev)
         ? roundScore(clampScore(rawPrev))
         : null;
-    const rawFinal = evaluateFormula(config.formula, convVars).value;
-    const roundingMode = config.roundingMode ?? 'none';
-    const roundingDecimals = config.roundingDecimals ?? 0;
+    const gradeFormula = getGradeFormula(config, grade);
+    const rawFinal = evaluateFormula(gradeFormula, convVars).value;
+    const roundingMode = getGradeRoundingMode(config, grade);
+    const roundingDecimals = getGradeRoundingDecimals(config, grade);
     const nilaiAkhir =
       rawFinal !== null
         ? clampScore(applyRounding(rawFinal, roundingMode, roundingDecimals))
@@ -1014,7 +1060,7 @@ export function computeOptimalRegressionBounds(
     return gender === scope;
   });
 
-  const { ast, identifiers } = compileFormulaAst(config.formula);
+  const { ast, identifiers } = compileFormulaAst(getGradeFormula(config, grade));
   const hasUhAvgIdent = identifiers.has('RATA_UH') || identifiers.has('UH_AVG');
 
   const currentBoundsArr = cols.map((col) =>
@@ -1026,8 +1072,8 @@ export function computeOptimalRegressionBounds(
       (col.type === 'UH' && hasUhAvgIdent)
   );
 
-  const roundingMode = config.roundingMode ?? 'none';
-  const roundingDecimals = config.roundingDecimals ?? 0;
+  const roundingMode = getGradeRoundingMode(config, grade);
+  const roundingDecimals = getGradeRoundingDecimals(config, grade);
 
   interface PrecomputedStudent {
     nilaiSebelumnya: number | null;
