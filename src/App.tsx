@@ -530,7 +530,9 @@ export default function App() {
       if (pendingConfigPayloadRef.current !== null) {
         const cfg = pendingConfigPayloadRef.current;
         pendingConfigPayloadRef.current = null;
-        void saveConfigDoc(targetUid, cfg).catch(reportAsyncError);
+        void saveConfigDoc(targetUid, cfg, lastCommittedConfigRef.current).catch(
+          reportAsyncError
+        );
       }
       if (pendingStudentTimersRef.current.size > 0) {
         for (const timer of pendingStudentTimersRef.current.values()) {
@@ -658,7 +660,7 @@ export default function App() {
         if (pendingConfigPayloadRef.current !== null) {
           const cfg = pendingConfigPayloadRef.current;
           pendingConfigPayloadRef.current = null;
-          await saveConfigDoc(targetUid, cfg);
+          await saveConfigDoc(targetUid, cfg, lastCommittedConfigRef.current);
         }
         for (const timer of pendingStudentTimersRef.current.values()) {
           window.clearTimeout(timer);
@@ -822,7 +824,7 @@ export default function App() {
     const commitSave = (cfg: AssessmentConfig) => {
       const prevCommitted = lastCommittedConfigRef.current;
       lastCommittedConfigRef.current = cloneConfigSnapshot(cfg);
-      saveConfigDoc(targetUid, cfg).catch(reportAsyncError);
+      saveConfigDoc(targetUid, cfg, prevCommitted).catch(reportAsyncError);
       if (!skipHistoryLog && prevCommitted) {
         const diff = describeConfigDiff(prevCommitted, cfg);
         if (diff) {

@@ -1767,12 +1767,13 @@ export function subscribeWorkspace(
 
 export async function saveConfigDoc(
   uid: string,
-  config: AssessmentConfig
+  config: AssessmentConfig,
+  prevConfig?: AssessmentConfig | null
 ): Promise<void> {
   const path = `users/${uid}/settings/assessment`;
   try {
     const payload = sanitizeConfigPayload(config, uid);
-    await updateDoc(doc(db, 'users', uid, 'settings', 'assessment'), {
+    const fullFields: Record<string, unknown> = {
       uhCountByGrade: payload.uhCountByGrade,
       hasPTS: payload.hasPTS,
       hasPAS: payload.hasPAS,
@@ -1788,8 +1789,28 @@ export async function saveConfigDoc(
       roundingModeByGrade: payload.roundingModeByGrade,
       roundingDecimals: payload.roundingDecimals,
       roundingDecimalsByGrade: payload.roundingDecimalsByGrade,
-      updatedAt: serverTimestamp(),
-    });
+    };
+
+    const patch: Record<string, unknown> = {};
+    if (prevConfig) {
+      const prevPayload = sanitizeConfigPayload(prevConfig, uid) as Record<
+        string,
+        unknown
+      >;
+      for (const [key, val] of Object.entries(fullFields)) {
+        if (JSON.stringify(prevPayload[key]) !== JSON.stringify(val)) {
+          patch[key] = val;
+        }
+      }
+      if (Object.keys(patch).length === 0) {
+        return;
+      }
+    } else {
+      Object.assign(patch, fullFields);
+    }
+
+    patch.updatedAt = serverTimestamp();
+    await updateDoc(doc(db, 'users', uid, 'settings', 'assessment'), patch);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

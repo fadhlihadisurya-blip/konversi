@@ -237,6 +237,20 @@ service cloud.firestore {
         && regMap['12'] is map && regMap['12'].size() <= 20;
     }
 
+    function isValidUhCountByGradeMap(countMap) {
+      return hasGradeKeys(countMap)
+        && countMap['10'] is int && countMap['10'] >= 0 && countMap['10'] <= 12
+        && countMap['11'] is int && countMap['11'] >= 0 && countMap['11'] <= 12
+        && countMap['12'] is int && countMap['12'] >= 0 && countMap['12'] <= 12;
+    }
+
+    function isValidUhTitlesByGradeMap(titlesMap) {
+      return hasGradeKeys(titlesMap)
+        && titlesMap['10'] is map && titlesMap['10'].size() <= 15
+        && titlesMap['11'] is map && titlesMap['11'].size() <= 15
+        && titlesMap['12'] is map && titlesMap['12'].size() <= 15;
+    }
+
     function isValidAssessmentConfig(data, userId) {
       return data.keys().hasAll([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
@@ -254,12 +268,7 @@ service cloud.firestore {
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == userId
-        && data.uhCountByGrade is map
-        && data.uhCountByGrade.keys().hasAll(['10', '11', '12'])
-        && data.uhCountByGrade.keys().hasOnly(['10', '11', '12'])
-        && data.uhCountByGrade['10'] is int && data.uhCountByGrade['10'] >= 0 && data.uhCountByGrade['10'] <= 12
-        && data.uhCountByGrade['11'] is int && data.uhCountByGrade['11'] >= 0 && data.uhCountByGrade['11'] <= 12
-        && data.uhCountByGrade['12'] is int && data.uhCountByGrade['12'] >= 0 && data.uhCountByGrade['12'] <= 12
+        && isValidUhCountByGradeMap(data.uhCountByGrade)
         && data.hasPTS is bool
         && data.hasPAS is bool
         && data.formula is string
@@ -269,12 +278,7 @@ service cloud.firestore {
         && data.kkm is number
         && data.kkm >= 0
         && data.kkm <= 100
-        && data.uhTitlesByGrade is map
-        && data.uhTitlesByGrade.keys().hasAll(['10', '11', '12'])
-        && data.uhTitlesByGrade.keys().hasOnly(['10', '11', '12'])
-        && data.uhTitlesByGrade['10'] is map && data.uhTitlesByGrade['10'].size() <= 15
-        && data.uhTitlesByGrade['11'] is map && data.uhTitlesByGrade['11'].size() <= 15
-        && data.uhTitlesByGrade['12'] is map && data.uhTitlesByGrade['12'].size() <= 15
+        && isValidUhTitlesByGradeMap(data.uhTitlesByGrade)
         && isValidRegressionByGradeMap(data.regressionByGrade)
         && (!('regressionScopeByGrade' in data) || isValidRegressionScopeMap(data.regressionScopeByGrade))
         && (!('regressionByGradePutra' in data) || isValidRegressionByGradeMap(data.regressionByGradePutra))
@@ -291,6 +295,35 @@ service cloud.firestore {
         && (!('scoresLockedByGrade' in data) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentConfigUpdate(data, prev, userId) {
+      let changed = data.diff(prev).affectedKeys();
+      return changed.hasOnly([
+          'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'formulaByGrade', 'kkm',
+          'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
+          'regressionByGradePutra', 'regressionByGradePutri',
+          'roundingMode', 'roundingModeByGrade', 'roundingDecimals', 'roundingDecimalsByGrade',
+          'scoresLocked', 'scoresLockedByGrade', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && (!('uhCountByGrade' in changed) || isValidUhCountByGradeMap(data.uhCountByGrade))
+        && (!('hasPTS' in changed) || data.hasPTS is bool)
+        && (!('hasPAS' in changed) || data.hasPAS is bool)
+        && (!('formula' in changed) || (data.formula is string && data.formula.size() >= 1 && data.formula.size() <= 300))
+        && (!('formulaByGrade' in changed) || isValidFormulaByGradeMap(data.formulaByGrade))
+        && (!('kkm' in changed) || (data.kkm is number && data.kkm >= 0 && data.kkm <= 100))
+        && (!('uhTitlesByGrade' in changed) || isValidUhTitlesByGradeMap(data.uhTitlesByGrade))
+        && (!('regressionByGrade' in changed) || isValidRegressionByGradeMap(data.regressionByGrade))
+        && (!('regressionScopeByGrade' in changed) || isValidRegressionScopeMap(data.regressionScopeByGrade))
+        && (!('regressionByGradePutra' in changed) || isValidRegressionByGradeMap(data.regressionByGradePutra))
+        && (!('regressionByGradePutri' in changed) || isValidRegressionByGradeMap(data.regressionByGradePutri))
+        && (!('roundingMode' in changed) || (data.roundingMode is string && data.roundingMode.size() <= 16 && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']))
+        && (!('roundingModeByGrade' in changed) || isValidRoundingModeByGradeMap(data.roundingModeByGrade))
+        && (!('roundingDecimals' in changed) || (data.roundingDecimals is int && data.roundingDecimals >= 0 && data.roundingDecimals <= 2))
+        && (!('roundingDecimalsByGrade' in changed) || isValidRoundingDecimalsByGradeMap(data.roundingDecimalsByGrade))
+        && (!('scoresLocked' in changed) || data.scoresLocked is bool)
+        && (!('scoresLockedByGrade' in changed) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade));
     }
 
     function isValidGradeLockConfig(data, userId) {
@@ -637,14 +670,7 @@ service cloud.firestore {
             (
               settingId == 'assessment'
               && isWorkspaceMember(userId)
-              && isValidAssessmentConfig(incoming(), userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'formulaByGrade', 'kkm',
-                'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
-                'regressionByGradePutra', 'regressionByGradePutri',
-                'roundingMode', 'roundingModeByGrade', 'roundingDecimals', 'roundingDecimalsByGrade',
-                'scoresLocked', 'scoresLockedByGrade', 'updatedAt'
-              ])
+              && isValidAssessmentConfigUpdate(incoming(), existing(), userId)
             )
             ||
             (
