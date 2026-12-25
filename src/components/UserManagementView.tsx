@@ -175,8 +175,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             Manajemen Akun
           </h1>
           <p className="mt-1.5 text-sm text-slate-500">
-            Buat akun guru dan tentukan rolenya sebagai Guru Fisika, Kimia,
-            Biologi, atau Matematika.
+            Buat akun guru dan tentukan mata pelajaran yang dikelola.
           </p>
         </div>
         <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-600">

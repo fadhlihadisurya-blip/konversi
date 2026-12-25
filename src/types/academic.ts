@@ -9,7 +9,9 @@ export interface ClassRoom {
   gender?: ClassGender;
   grade: GradeLevel;
   subject: string;
+  subjects?: string[];
   kkm: number;
+  periodKey?: string;
   createdAt: string;
 }
 
@@ -18,6 +20,7 @@ export interface Student {
   nis: string;
   name: string;
   classId: string;
+  periodKey?: string;
   scores: Record<string, number | null>;
 }
 
@@ -30,6 +33,38 @@ export interface RegressionBounds {
 export type RegressionGenderScope = 'all' | 'Putra' | 'Putri';
 
 export type RoundingMode = 'none' | 'ROUND' | 'ROUNDUP' | 'ROUNDDOWN';
+
+export type AcademicSemester = 'Ganjil' | 'Genap';
+
+export interface AcademicPeriodEntry {
+  academicYear: string;
+  semester: AcademicSemester;
+}
+
+export const DEFAULT_ACADEMIC_YEAR = '2026/2027';
+export const DEFAULT_ACADEMIC_SEMESTER: AcademicSemester = 'Ganjil';
+export const DEFAULT_PERIOD_KEY = '2026_2027_Ganjil';
+
+export const ACADEMIC_YEAR_OPTIONS = [
+  '2025/2026',
+  '2026/2027',
+  '2027/2028',
+  '2028/2029',
+  '2029/2030',
+] as const;
+
+export function buildPeriodKey(
+  academicYear?: string,
+  semester?: AcademicSemester
+): string {
+  const cleanYear =
+    typeof academicYear === 'string' && /^\d{4}\/\d{4}$/.test(academicYear.trim())
+      ? academicYear.trim()
+      : DEFAULT_ACADEMIC_YEAR;
+  const cleanSem: AcademicSemester =
+    semester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER;
+  return `${cleanYear.replace('/', '_')}_${cleanSem}`;
+}
 
 export interface AssessmentConfig {
   uhCountByGrade: Record<GradeLevel, number>;
@@ -49,6 +84,11 @@ export interface AssessmentConfig {
   roundingDecimalsByGrade?: Record<GradeLevel, number>;
   scoresLocked?: boolean;
   scoresLockedByGrade?: Record<GradeLevel, boolean>;
+  academicYear?: string;
+  semester?: AcademicSemester;
+  academicPeriodLocked?: boolean;
+  academicPeriods?: AcademicPeriodEntry[];
+  subjectLocked?: boolean;
 }
 
 export interface GradeLockConfig {
@@ -172,15 +212,102 @@ export type ActiveTab =
 
 export type UserRole = 'superadmin' | 'guru';
 
-export type TeacherSubjectRole = 'Fisika' | 'Kimia' | 'Biologi' | 'Matematika';
+export type TeacherSubjectRole =
+  | 'PAI'
+  | 'Pendidikan Pancasila'
+  | 'Biologi'
+  | 'Bahasa Indonesia'
+  | 'Matematika'
+  | 'Geografi'
+  | 'Fisika'
+  | 'Ekonomi'
+  | 'Sosiologi'
+  | 'Sejarah Indonesia'
+  | 'Kimia'
+  | 'Bahasa Inggris'
+  | 'PenJasKes'
+  | 'Matematika Lanjutan'
+  | 'Informatika'
+  | 'Seni Budaya'
+  | 'Bahasa Arab';
 export type UserSubjectRole = TeacherSubjectRole | 'Superadmin' | (string & {});
 
 export const TEACHER_SUBJECT_ROLES: TeacherSubjectRole[] = [
-  'Fisika',
-  'Kimia',
+  'PAI',
+  'Pendidikan Pancasila',
   'Biologi',
+  'Bahasa Indonesia',
   'Matematika',
+  'Geografi',
+  'Fisika',
+  'Ekonomi',
+  'Sosiologi',
+  'Sejarah Indonesia',
+  'Kimia',
+  'Bahasa Inggris',
+  'PenJasKes',
+  'Matematika Lanjutan',
+  'Informatika',
+  'Seni Budaya',
+  'Bahasa Arab',
 ];
+
+export const DEFAULT_SUBJECT: TeacherSubjectRole = 'Fisika';
+
+export function normalizeActiveSubject(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'superadmin') {
+    return DEFAULT_SUBJECT;
+  }
+  return trimmed;
+}
+
+export function getClassSubjects(
+  cls: Pick<ClassRoom, 'subject' | 'subjects'>
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(cls.subjects)) {
+    for (const raw of cls.subjects) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(trimmed);
+      }
+    }
+  }
+  if (out.length > 0) {
+    return out;
+  }
+  const fallback = (cls.subject ?? '').trim();
+  if (!fallback || fallback.toLowerCase() === 'mata pelajaran umum') {
+    return [DEFAULT_SUBJECT];
+  }
+  return [fallback];
+}
+
+export function classMatchesSubject(
+  classSubject: string | undefined | null,
+  activeSubject: string,
+  classSubjects?: string[] | null
+): boolean {
+  const target = normalizeActiveSubject(activeSubject).toLowerCase();
+  if (Array.isArray(classSubjects) && classSubjects.length > 0) {
+    return classSubjects.some(
+      (s) => typeof s === 'string' && s.trim().toLowerCase() === target
+    );
+  }
+  const current = (classSubject ?? '').trim().toLowerCase();
+  if (!current || current === 'mata pelajaran umum') {
+    return target === DEFAULT_SUBJECT.toLowerCase();
+  }
+  return current === target;
+}
+
+export type WorkspaceMemberRole = 'guru' | 'supervisor';
 
 export interface UserAccountProfile {
   uid: string;
@@ -189,6 +316,7 @@ export interface UserAccountProfile {
   displayName: string;
   role: UserRole;
   subjectRole: UserSubjectRole;
+  memberRole?: WorkspaceMemberRole;
   provisionedBy: 'superadmin' | 'self' | 'owner';
   workspaceOwnerId?: string;
   active: boolean;
@@ -201,6 +329,7 @@ export interface WorkspaceMember {
   username: string;
   displayName: string;
   role: 'member';
+  memberRole?: WorkspaceMemberRole;
   subjectRole: string;
   active: boolean;
   createdAt?: string;

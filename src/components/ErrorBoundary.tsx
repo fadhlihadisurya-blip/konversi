@@ -5,6 +5,7 @@ interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
   isQuotaError: boolean;
+  isOfflineError: boolean;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -17,6 +18,7 @@ export class ErrorBoundary extends React.Component<
       hasError: false,
       message: '',
       isQuotaError: false,
+      isOfflineError: false,
     };
   }
 
@@ -41,12 +43,18 @@ export class ErrorBoundary extends React.Component<
       // Non-JSON error message
     }
 
-    const isQuotaError = readableMessage.toLowerCase().includes('quota exceeded');
+    const lower = readableMessage.toLowerCase();
+    const isQuotaError = lower.includes('quota exceeded');
+    const isOfflineError =
+      lower.includes('client is offline') ||
+      lower.includes('could not reach cloud firestore backend') ||
+      lower.includes('network-request-failed');
 
     return {
       hasError: true,
       message: readableMessage,
       isQuotaError,
+      isOfflineError,
     };
   }
 
@@ -70,11 +78,15 @@ export class ErrorBoundary extends React.Component<
               <h1 className="text-base font-semibold tracking-tight text-slate-900">
                 {this.state.isQuotaError
                   ? 'Kuota Harian Firestore Tercapai'
+                  : this.state.isOfflineError
+                  ? 'Koneksi ke Database Terputus'
                   : 'Terjadi Gangguan Sinkronisasi Data'}
               </h1>
               <p className="mt-1.5 text-sm text-slate-600">
                 {this.state.isQuotaError
                   ? 'Batas penggunaan gratis harian Firestore telah tercapai dan akan direset pada hari berikutnya.'
+                  : this.state.isOfflineError
+                  ? 'Tidak dapat menjangkau server Firestore. Periksa koneksi internet Anda lalu muat ulang halaman.'
                   : 'Permintaan ke database tidak dapat diproses. Silakan muat ulang halaman atau periksa akses akun Anda.'}
               </p>
               <div className="mt-3 rounded-lg border border-slate-200/80 bg-[#F8FAFC] p-3 font-mono text-xs text-slate-700 break-words">

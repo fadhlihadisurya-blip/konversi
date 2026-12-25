@@ -44,6 +44,12 @@
           "maxLength": 100,
           "description": "Assigned teacher subject (e.g., Fisika, Kimia, Biologi, Matematika, or custom subject) or Superadmin."
         },
+        "memberRole": {
+          "type": "string",
+          "enum": ["guru", "supervisor"],
+          "maxLength": 20,
+          "description": "Optional co-teacher access level ('guru' or 'supervisor'). Defaults to 'guru'."
+        },
         "provisionedBy": {
           "type": "string",
           "enum": ["superadmin", "self", "owner"],
@@ -201,6 +207,32 @@
           "type": "object",
           "description": "Map of grade keys ('10', '11', '12') to boolean lock status for score editing."
         },
+        "academicYear": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 9,
+          "pattern": "^[0-9]{4}/[0-9]{4}$",
+          "description": "Active academic year string (e.g. '2025/2026')."
+        },
+        "semester": {
+          "type": "string",
+          "enum": ["Ganjil", "Genap"],
+          "maxLength": 10,
+          "description": "Active semester ('Ganjil' or 'Genap')."
+        },
+        "academicPeriodLocked": {
+          "type": "boolean",
+          "description": "Whether the academic year and semester selection is locked in Settings."
+        },
+        "academicPeriods": {
+          "type": "array",
+          "maxItems": 30,
+          "description": "Registered academic year and semester entries."
+        },
+        "subjectLocked": {
+          "type": "boolean",
+          "description": "Whether the active subject selection is locked in Settings."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -273,11 +305,23 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "Subject name."
+          "description": "Primary subject name."
+        },
+        "subjects": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Checklist of subject names assigned to this class."
         },
         "kkm": {
           "type": "number",
           "description": "Minimum passing score (0..100)."
+        },
+        "periodKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Academic period key (e.g. '2026_2027_Ganjil'). Absent on legacy records which default to '2026_2027_Ganjil'."
         },
         "createdAt": {
           "type": "string",
@@ -338,6 +382,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Referenced ClassRoom document ID."
+        },
+        "periodKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Academic period key (e.g. '2026_2027_Ganjil'). Absent on legacy records which default to '2026_2027_Ganjil'."
         },
         "scores": {
           "type": "object",
@@ -402,6 +453,12 @@
           "enum": ["member"],
           "maxLength": 20,
           "description": "Membership role within the shared workspace."
+        },
+        "memberRole": {
+          "type": "string",
+          "enum": ["guru", "supervisor"],
+          "maxLength": 20,
+          "description": "Optional co-teacher access level ('guru' or 'supervisor'). Defaults to 'guru'."
         },
         "subjectRole": {
           "type": "string",

@@ -3,12 +3,15 @@ import { User } from 'firebase/auth';
 import {
   AlertCircle,
   BookOpen,
+  Calendar,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
-  Power,
+  LockOpen,
+  Pencil,
+  Plus,
   Trash2,
   UserCog,
   UserPlus,
@@ -20,17 +23,26 @@ import {
   provisionWorkspaceMember,
   removeWorkspaceMember,
   sanitizeUsername,
+  saveAcademicPeriodDoc,
   saveGradeLockPassword,
+  saveSubjectLockDoc,
   subscribeWorkspaceMembers,
-  toggleWorkspaceMemberActive,
   updateOwnProfileName,
-  updateOwnSubjectAndClasses,
+  updateOwnSubjectOnly,
+  updateWorkspaceMember,
 } from '../services/firestoreSync';
 import {
+  ACADEMIC_YEAR_OPTIONS,
+  AcademicPeriodEntry,
+  AcademicSemester,
   ClassRoom,
+  DEFAULT_ACADEMIC_SEMESTER,
+  DEFAULT_ACADEMIC_YEAR,
+  DEFAULT_SUBJECT,
   TEACHER_SUBJECT_ROLES,
   UserAccountProfile,
   WorkspaceMember,
+  WorkspaceMemberRole,
 } from '../types/academic';
 
 interface SettingsViewProps {
@@ -39,6 +51,19 @@ interface SettingsViewProps {
   classes: ClassRoom[];
   onProfileUpdated: (patch: Partial<UserAccountProfile>) => void;
   lockPasswordConfigured?: boolean;
+  workspaceUid?: string;
+  subjectLocked?: boolean;
+  onSubjectLockUpdated?: (locked: boolean) => void;
+  academicYear?: string;
+  semester?: AcademicSemester;
+  academicPeriodLocked?: boolean;
+  academicPeriods?: AcademicPeriodEntry[];
+  onAcademicPeriodUpdated?: (period: {
+    academicYear: string;
+    semester: AcademicSemester;
+    academicPeriodLocked: boolean;
+    academicPeriods?: AcademicPeriodEntry[];
+  }) => void;
 }
 
 const CUSTOM_SUBJECT_VALUE = '__CUSTOM__';
@@ -46,9 +71,16 @@ const CUSTOM_SUBJECT_VALUE = '__CUSTOM__';
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
   userProfile,
-  classes,
   onProfileUpdated,
   lockPasswordConfigured = false,
+  workspaceUid,
+  subjectLocked: propSubjectLocked,
+  onSubjectLockUpdated,
+  academicYear: propAcademicYear,
+  semester: propSemester,
+  academicPeriodLocked: propPeriodLocked,
+  academicPeriods: propAcademicPeriods,
+  onAcademicPeriodUpdated,
 }) => {
   const currentDisplayName =
     userProfile?.displayName || currentUser.displayName || '';
@@ -57,9 +89,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ? userProfile.subjectRole
       : '';
   const isCollaborator = Boolean(userProfile?.workspaceOwnerId);
+  const isSupervisorCollaborator =
+    isCollaborator && userProfile?.memberRole === 'supervisor';
+  const isGuruCollaborator = isCollaborator && !isSupervisorCollaborator;
   const isEmailPasswordOwner =
     !isUsernameSyntheticEmail(currentUser.email) && !isCollaborator;
-  const sharedSubject = rawSubject || 'Matematika';
+  const sharedSubject = rawSubject || DEFAULT_SUBJECT;
 
   const [displayName, setDisplayName] = useState(currentDisplayName);
   const [nameSaving, setNameSaving] = useState(false);
@@ -74,14 +109,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       ? isPresetSubject
         ? rawSubject
         : CUSTOM_SUBJECT_VALUE
-      : 'Matematika'
+      : DEFAULT_SUBJECT
   );
   const [customSubject, setCustomSubject] = useState(
     !isPresetSubject && rawSubject ? rawSubject : ''
   );
+  const [subjectLocked, setSubjectLocked] = useState<boolean>(
+    Boolean(propSubjectLocked)
+  );
   const [subjectSaving, setSubjectSaving] = useState(false);
   const [subjectError, setSubjectError] = useState<string | null>(null);
   const [subjectSuccess, setSubjectSuccess] = useState<string | null>(null);
+
+  const initialYear = propAcademicYear || DEFAULT_ACADEMIC_YEAR;
+  const initialSemester: AcademicSemester =
+    propSemester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER;
+  const initialPeriodLocked = Boolean(propPeriodLocked);
+
+  const [selectedYear, setSelectedYear] = useState<string>(initialYear);
+  const [selectedSemester, setSelectedSemester] =
+    useState<AcademicSemester>(initialSemester);
+  const [periodLocked, setPeriodLocked] = useState<boolean>(initialPeriodLocked);
+  const [periodSaving, setPeriodSaving] = useState(false);
+  const [periodError, setPeriodError] = useState<string | null>(null);
+  const [periodSuccess, setPeriodSuccess] = useState<string | null>(null);
+  const [showAddPeriodForm, setShowAddPeriodForm] = useState(false);
+  const [newPeriodYear, setNewPeriodYear] = useState<string>(initialYear);
+  const [newPeriodSemester, setNewPeriodSemester] =
+    useState<AcademicSemester>('Genap');
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -98,6 +153,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [memberName, setMemberName] = useState('');
   const [memberUsername, setMemberUsername] = useState('');
   const [memberPassword, setMemberPassword] = useState('');
+  const [memberSubject, setMemberSubject] = useState<string>(
+    isPresetSubject ? rawSubject : DEFAULT_SUBJECT
+  );
+  const [memberRole, setMemberRole] = useState<WorkspaceMemberRole>('guru');
   const [showMemberPassword, setShowMemberPassword] = useState(false);
   const [memberSaving, setMemberSaving] = useState(false);
   const [memberError, setMemberError] = useState<string | null>(null);
@@ -108,6 +167,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   );
   const [pendingDeleteMember, setPendingDeleteMember] =
     useState<WorkspaceMember | null>(null);
+  const [editingMember, setEditingMember] = useState<WorkspaceMember | null>(
+    null
+  );
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberSubject, setEditMemberSubject] =
+    useState<string>(DEFAULT_SUBJECT);
+  const [editMemberRole, setEditMemberRole] =
+    useState<WorkspaceMemberRole>('guru');
+  const [editMemberError, setEditMemberError] = useState<string | null>(null);
 
   const [lockPw, setLockPw] = useState('');
   const [lockPwConfirm, setLockPwConfirm] = useState('');
@@ -136,6 +204,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [userProfile?.subjectRole]);
 
   useEffect(() => {
+    setSubjectLocked(Boolean(propSubjectLocked));
+  }, [propSubjectLocked]);
+
+  useEffect(() => {
+    setSelectedYear(propAcademicYear || DEFAULT_ACADEMIC_YEAR);
+  }, [propAcademicYear]);
+
+  useEffect(() => {
+    setSelectedSemester(
+      propSemester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER
+    );
+  }, [propSemester]);
+
+  useEffect(() => {
+    setPeriodLocked(Boolean(propPeriodLocked));
+  }, [propPeriodLocked]);
+
+  useEffect(() => {
     if (!isEmailPasswordOwner) {
       setMembers([]);
       setMembersLoading(false);
@@ -150,15 +236,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [isEmailPasswordOwner, currentUser.uid]);
 
   useEffect(() => {
-    if (!pendingDeleteMember) return;
+    if (!pendingDeleteMember && !editingMember) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !memberActionUid) {
         setPendingDeleteMember(null);
+        setEditingMember(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeleteMember, memberActionUid]);
+  }, [pendingDeleteMember, editingMember, memberActionUid]);
 
   const loginIdentifier = userProfile
     ? isUsernameSyntheticEmail(userProfile.email)
@@ -197,51 +284,184 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSaveSubject = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const targetWorkspaceUid =
+    workspaceUid || userProfile?.workspaceOwnerId || currentUser.uid;
+
+  const applySubjectChange = async (resolvedSubject: string) => {
+    if (subjectLocked) return;
+    const clean = resolvedSubject.trim();
     setSubjectError(null);
     setSubjectSuccess(null);
 
-    const resolvedSubject =
-      selectedPreset === CUSTOM_SUBJECT_VALUE
-        ? customSubject.trim()
-        : selectedPreset;
-
-    if (!resolvedSubject) {
+    if (!clean) {
       setSubjectError('Masukkan nama mata pelajaran.');
       return;
     }
-    if (resolvedSubject.toLowerCase() === 'superadmin') {
+    if (clean.toLowerCase() === 'superadmin') {
       setSubjectError('Gunakan nama mata pelajaran yang valid.');
       return;
     }
-    if (resolvedSubject.length > 100) {
+    if (clean.length > 100) {
       setSubjectError('Maksimal 100 karakter.');
       return;
     }
 
     setSubjectSaving(true);
     try {
-      const savedSubject = await updateOwnSubjectAndClasses(
+      const savedSubject = await updateOwnSubjectOnly(
         currentUser.uid,
         userProfile?.role ?? 'guru',
-        resolvedSubject,
-        classes.map((c) => c.id)
+        clean,
+        userProfile?.workspaceOwnerId
       );
       onProfileUpdated({ subjectRole: savedSubject });
+      setSubjectSuccess(`Menampilkan data mapel ${savedSubject}.`);
+    } catch (error) {
+      setSubjectError(
+        error instanceof Error
+          ? error.message
+          : 'Gagal mengganti mata pelajaran.'
+      );
+    } finally {
+      setSubjectSaving(false);
+    }
+  };
+
+  const handleToggleSubjectLock = async () => {
+    setSubjectError(null);
+    setSubjectSuccess(null);
+    const nextLocked = !subjectLocked;
+    setSubjectSaving(true);
+    try {
+      const saved = await saveSubjectLockDoc(targetWorkspaceUid, nextLocked);
+      setSubjectLocked(saved);
+      onSubjectLockUpdated?.(saved);
       setSubjectSuccess(
-        classes.length > 0
-          ? `Disinkronkan ke ${classes.length} kelas.`
-          : `Mata pelajaran diperbarui.`
+        saved
+          ? `Dikunci: mapel ${sharedSubject}.`
+          : `Kunci dibuka. Mata pelajaran dapat diubah.`
       );
     } catch (error) {
       setSubjectError(
         error instanceof Error
           ? error.message
-          : 'Gagal memperbarui mata pelajaran.'
+          : 'Gagal memperbarui kunci mata pelajaran.'
       );
     } finally {
       setSubjectSaving(false);
+    }
+  };
+
+  const registeredPeriods: AcademicPeriodEntry[] =
+    propAcademicPeriods && propAcademicPeriods.length > 0
+      ? propAcademicPeriods
+      : [{ academicYear: DEFAULT_ACADEMIC_YEAR, semester: DEFAULT_ACADEMIC_SEMESTER }];
+
+  const yearOptionsSet = new Set<string>([
+    ...ACADEMIC_YEAR_OPTIONS,
+    ...registeredPeriods.map((p) => p.academicYear),
+    selectedYear,
+  ]);
+  const yearOptions = Array.from(yearOptionsSet).sort((a, b) =>
+    a.localeCompare(b)
+  );
+
+  const switchAcademicPeriod = async (
+    nextYear: string,
+    nextSemester: AcademicSemester,
+    extraPeriods?: AcademicPeriodEntry[],
+    successMsg?: string
+  ) => {
+    if (periodLocked) return;
+    setPeriodError(null);
+    setPeriodSuccess(null);
+    setSelectedYear(nextYear);
+    setSelectedSemester(nextSemester);
+    setPeriodSaving(true);
+    try {
+      const saved = await saveAcademicPeriodDoc(targetWorkspaceUid, {
+        academicYear: nextYear,
+        semester: nextSemester,
+        academicPeriodLocked: false,
+        academicPeriods: extraPeriods ?? registeredPeriods,
+      });
+      setSelectedYear(saved.academicYear);
+      setSelectedSemester(saved.semester);
+      setPeriodLocked(saved.academicPeriodLocked);
+      onAcademicPeriodUpdated?.(saved);
+      setPeriodSuccess(
+        successMsg ?? `Aktif: TP ${saved.academicYear} ${saved.semester}.`
+      );
+    } catch (error) {
+      setSelectedYear(propAcademicYear || DEFAULT_ACADEMIC_YEAR);
+      setSelectedSemester(
+        propSemester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER
+      );
+      setPeriodError(
+        error instanceof Error
+          ? error.message
+          : 'Gagal mengganti tahun ajaran & semester.'
+      );
+    } finally {
+      setPeriodSaving(false);
+    }
+  };
+
+  const handleAddAcademicPeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (periodLocked) return;
+    setPeriodError(null);
+    setPeriodSuccess(null);
+    const trimmedYear = newPeriodYear.trim();
+    if (!/^\d{4}\/\d{4}$/.test(trimmedYear)) {
+      setPeriodError('Format tahun ajaran harus YYYY/YYYY (contoh: 2027/2028).');
+      return;
+    }
+    const merged: AcademicPeriodEntry[] = [
+      ...registeredPeriods,
+      { academicYear: trimmedYear, semester: newPeriodSemester },
+    ];
+    await switchAcademicPeriod(
+      trimmedYear,
+      newPeriodSemester,
+      merged,
+      `TA ${trimmedYear} ${newPeriodSemester} ditambahkan & diaktifkan.`
+    );
+    setShowAddPeriodForm(false);
+  };
+
+  const handleTogglePeriodLock = async () => {
+    setPeriodError(null);
+    setPeriodSuccess(null);
+    const nextLocked = !periodLocked;
+    setPeriodSaving(true);
+    try {
+      const saved = await saveAcademicPeriodDoc(targetWorkspaceUid, {
+        academicYear: selectedYear,
+        semester: selectedSemester,
+        academicPeriodLocked: nextLocked,
+        academicPeriods: registeredPeriods,
+      });
+      setSelectedYear(saved.academicYear);
+      setSelectedSemester(saved.semester);
+      setPeriodLocked(saved.academicPeriodLocked);
+      if (saved.academicPeriodLocked) {
+        setShowAddPeriodForm(false);
+      }
+      onAcademicPeriodUpdated?.(saved);
+      setPeriodSuccess(
+        saved.academicPeriodLocked
+          ? `Dikunci: TP ${saved.academicYear} ${saved.semester}.`
+          : `Kunci dibuka. Tahun ajaran & semester dapat diubah.`
+      );
+    } catch (error) {
+      setPeriodError(
+        error instanceof Error
+          ? error.message
+          : 'Gagal memperbarui kunci tahun ajaran & semester.'
+      );
+    } finally {
+      setPeriodSaving(false);
     }
   };
 
@@ -334,7 +554,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       const created = await provisionWorkspaceMember({
         ownerUid: currentUser.uid,
-        ownerSubjectRole: sharedSubject,
+        subjectRole: memberSubject || DEFAULT_SUBJECT,
+        memberRole,
         displayName: cleanName,
         username: cleanUser,
         password: memberPassword,
@@ -342,9 +563,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setMemberName('');
       setMemberUsername('');
       setMemberPassword('');
+      setMemberRole('guru');
       setShowMemberPassword(false);
       setMemberSuccess(
-        `Akun "${created.displayName}" (${created.username}) ditambahkan.`
+        `Akun "${created.displayName}" (${created.username}) sebagai ${
+          created.memberRole === 'supervisor' ? 'Supervisor' : 'Guru'
+        } mapel ${created.subjectRole} ditambahkan.`
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -366,22 +590,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleToggleMemberActive = async (member: WorkspaceMember) => {
+  const openEditMember = (member: WorkspaceMember) => {
+    setEditMemberError(null);
+    setEditMemberName(member.displayName);
+    setEditMemberSubject(member.subjectRole || DEFAULT_SUBJECT);
+    setEditMemberRole(member.memberRole === 'supervisor' ? 'supervisor' : 'guru');
+    setEditingMember(member);
+  };
+
+  const handleSaveEditMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember) return;
+    setEditMemberError(null);
     setMemberActionError(null);
     setMemberSuccess(null);
-    setMemberActionUid(member.uid);
-    const nextActive = !member.active;
+
+    const cleanName = editMemberName.trim();
+    if (!cleanName) {
+      setEditMemberError('Nama tidak boleh kosong.');
+      return;
+    }
+    if (cleanName.length > 120) {
+      setEditMemberError('Nama maksimal 120 karakter.');
+      return;
+    }
+    const cleanSubject = editMemberSubject.trim();
+    if (!cleanSubject || cleanSubject.toLowerCase() === 'superadmin') {
+      setEditMemberError('Pilih mata pelajaran yang valid.');
+      return;
+    }
+
+    setMemberActionUid(editingMember.uid);
     try {
-      await toggleWorkspaceMemberActive(
-        currentUser.uid,
-        member.uid,
-        nextActive
+      await updateWorkspaceMember(currentUser.uid, editingMember.uid, {
+        displayName: cleanName,
+        subjectRole: cleanSubject,
+        memberRole: editMemberRole,
+        active: editingMember.active,
+      });
+      setMemberSuccess(
+        `Akun "${cleanName}" diperbarui (${
+          editMemberRole === 'supervisor' ? 'Supervisor' : 'Guru'
+        }, mapel ${cleanSubject}).`
       );
+      setEditingMember(null);
     } catch (error) {
-      setMemberActionError(
+      setEditMemberError(
         error instanceof Error
           ? error.message
-          : 'Gagal mengubah status akses akun.'
+          : 'Gagal memperbarui akun pengelola.'
       );
     } finally {
       setMemberActionUid(null);
@@ -637,68 +894,364 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     </form>
   );
 
+  const subjectPickerSection = (
+    <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BookOpen className="h-4 w-4 text-brand-700" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              Mata Pelajaran
+            </h2>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+              subjectLocked ? 'text-amber-700' : 'text-slate-400'
+            }`}
+          >
+            {subjectLocked ? (
+              <>
+                <Lock className="h-3 w-3" />
+                Terkunci
+              </>
+            ) : (
+              <>
+                <LockOpen className="h-3 w-3" />
+                Terbuka
+              </>
+            )}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <select
+            id="setting-subject-select"
+            value={selectedPreset}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSelectedPreset(val);
+              setSubjectError(null);
+              setSubjectSuccess(null);
+              if (val !== CUSTOM_SUBJECT_VALUE) {
+                void applySubjectChange(val);
+              }
+            }}
+            disabled={subjectLocked || subjectSaving}
+            aria-label="Mata pelajaran"
+            className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500`}
+          >
+            {TEACHER_SUBJECT_ROLES.map((subj) => (
+              <option key={subj} value={subj}>
+                {subj}
+              </option>
+            ))}
+            <option value={CUSTOM_SUBJECT_VALUE}>Lainnya (tulis manual)...</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => void handleToggleSubjectLock()}
+            disabled={subjectSaving}
+            aria-pressed={subjectLocked}
+            title={
+              subjectLocked
+                ? 'Buka kunci mata pelajaran'
+                : 'Kunci mata pelajaran'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 ${
+              subjectLocked
+                ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700'
+            }`}
+          >
+            {subjectLocked ? (
+              <>
+                <LockOpen className="h-3.5 w-3.5" />
+                Buka Kunci
+              </>
+            ) : (
+              <>
+                <Lock className="h-3.5 w-3.5" />
+                Kunci
+              </>
+            )}
+          </button>
+        </div>
+        {selectedPreset === CUSTOM_SUBJECT_VALUE && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void applySubjectChange(customSubject);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              id="setting-custom-subject"
+              type="text"
+              maxLength={100}
+              value={customSubject}
+              disabled={subjectLocked || subjectSaving}
+              onChange={(e) => {
+                setCustomSubject(e.target.value);
+                setSubjectError(null);
+                setSubjectSuccess(null);
+              }}
+              placeholder="Nama mata pelajaran manual"
+              aria-label="Nama mata pelajaran manual"
+              className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500`}
+            />
+            <button
+              type="submit"
+              disabled={subjectLocked || subjectSaving || !customSubject.trim()}
+              className="rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0"
+            >
+              Terapkan
+            </button>
+          </form>
+        )}
+        {subjectError && (
+          <div className="flex items-center gap-1.5 text-xs text-red-600">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{subjectError}</span>
+          </div>
+        )}
+        {subjectSuccess && (
+          <div className="flex items-center gap-1.5 text-xs text-emerald-700">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{subjectSuccess}</span>
+          </div>
+        )}
+      </div>
+  );
+
+  const academicPeriodSection = (
+    <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Calendar className="h-4 w-4 text-brand-700" />
+            <h3 className="text-xs font-semibold text-slate-800">
+              Tahun Ajaran &amp; Semester
+            </h3>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+              periodLocked ? 'text-amber-700' : 'text-slate-400'
+            }`}
+          >
+            {periodLocked ? (
+              <>
+                <Lock className="h-3 w-3" />
+                Terkunci
+              </>
+            ) : (
+              <>
+                <LockOpen className="h-3 w-3" />
+                Terbuka
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label
+              htmlFor="setting-academic-year"
+              className="block text-[11px] font-medium text-slate-500"
+            >
+              Tahun Ajaran
+            </label>
+            <select
+              id="setting-academic-year"
+              value={selectedYear}
+              onChange={(e) => {
+                void switchAcademicPeriod(e.target.value, selectedSemester);
+              }}
+              disabled={periodLocked || periodSaving}
+              aria-label="Tahun ajaran"
+              className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500`}
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor="setting-semester"
+              className="block text-[11px] font-medium text-slate-500"
+            >
+              Semester
+            </label>
+            <select
+              id="setting-semester"
+              value={selectedSemester}
+              onChange={(e) => {
+                void switchAcademicPeriod(
+                  selectedYear,
+                  e.target.value as AcademicSemester
+                );
+              }}
+              disabled={periodLocked || periodSaving}
+              aria-label="Semester"
+              className={`${inputCls} disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500`}
+            >
+              <option value="Ganjil">Ganjil</option>
+              <option value="Genap">Genap</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setPeriodError(null);
+              setPeriodSuccess(null);
+              setNewPeriodYear(selectedYear);
+              setNewPeriodSemester(
+                selectedSemester === 'Ganjil' ? 'Genap' : 'Ganjil'
+              );
+              setShowAddPeriodForm((prev) => !prev);
+            }}
+            disabled={periodLocked || periodSaving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Tambah TA
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleTogglePeriodLock()}
+            disabled={periodSaving}
+            aria-pressed={periodLocked}
+            title={
+              periodLocked
+                ? 'Buka kunci tahun ajaran & semester'
+                : 'Kunci tahun ajaran & semester'
+            }
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 ${
+              periodLocked
+                ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700'
+            }`}
+          >
+            {periodLocked ? (
+              <>
+                <LockOpen className="h-3.5 w-3.5" />
+                Buka Kunci
+              </>
+            ) : (
+              <>
+                <Lock className="h-3.5 w-3.5" />
+                Kunci
+              </>
+            )}
+          </button>
+        </div>
+
+        {showAddPeriodForm && !periodLocked && (
+          <form
+            onSubmit={handleAddAcademicPeriod}
+            className="space-y-2 rounded-lg border border-slate-200/80 bg-[#F8FAFC] p-2.5"
+          >
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                maxLength={9}
+                value={newPeriodYear}
+                onChange={(e) => {
+                  setNewPeriodYear(e.target.value);
+                  setPeriodError(null);
+                }}
+                placeholder="2027/2028"
+                aria-label="Tahun ajaran baru"
+                className={inputCls}
+              />
+              <select
+                value={newPeriodSemester}
+                onChange={(e) =>
+                  setNewPeriodSemester(e.target.value as AcademicSemester)
+                }
+                aria-label="Semester baru"
+                className={inputCls}
+              >
+                <option value="Ganjil">Ganjil</option>
+                <option value="Genap">Genap</option>
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={periodSaving}
+                className="rounded-lg bg-brand-700 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {periodSaving ? '...' : 'Tambahkan'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddPeriodForm(false);
+                  setPeriodError(null);
+                }}
+                disabled={periodSaving}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50"
+              >
+                Batal
+              </button>
+            </div>
+          </form>
+        )}
+
+        {registeredPeriods.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+            <span>TA terdaftar:</span>
+            {registeredPeriods.map((p, idx) => {
+              const isCurrent =
+                p.academicYear === selectedYear && p.semester === selectedSemester;
+              return (
+                <React.Fragment key={`${p.academicYear}_${p.semester}`}>
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  <button
+                    type="button"
+                    disabled={periodLocked || periodSaving || isCurrent}
+                    onClick={() =>
+                      void switchAcademicPeriod(p.academicYear, p.semester)
+                    }
+                    className={`transition-colors disabled:cursor-default ${
+                      isCurrent
+                        ? 'font-semibold text-brand-700'
+                        : 'text-slate-600 underline decoration-slate-300 hover:text-brand-700 disabled:no-underline disabled:opacity-60'
+                    }`}
+                  >
+                    {p.academicYear} {p.semester}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        )}
+
+        {periodError && (
+          <div className="flex items-center gap-1.5 text-xs text-red-600">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{periodError}</span>
+          </div>
+        )}
+        {periodSuccess && (
+          <div className="flex items-center gap-1.5 text-xs text-emerald-700">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{periodSuccess}</span>
+          </div>
+        )}
+      </div>
+  );
+
   const subjectSection = (
-    <form onSubmit={handleSaveSubject} className="space-y-2.5">
-      <div className="flex items-center gap-2">
-        <BookOpen className="h-4 w-4 text-brand-700" />
-        <h2 className="text-sm font-semibold text-slate-900">Mata Pelajaran</h2>
+    <div className="space-y-4">
+      {subjectPickerSection}
+      <div className="border-t border-slate-100 pt-3.5">
+        {academicPeriodSection}
       </div>
-      <div className="flex items-center gap-2">
-        <select
-          id="setting-subject-select"
-          value={selectedPreset}
-          onChange={(e) => {
-            setSelectedPreset(e.target.value);
-            setSubjectError(null);
-            setSubjectSuccess(null);
-          }}
-          aria-label="Mata pelajaran"
-          className={inputCls}
-        >
-          {TEACHER_SUBJECT_ROLES.map((subj) => (
-            <option key={subj} value={subj}>
-              {subj}
-            </option>
-          ))}
-          <option value={CUSTOM_SUBJECT_VALUE}>Lainnya (tulis manual)...</option>
-        </select>
-        <button
-          type="submit"
-          disabled={subjectSaving}
-          className="rounded-lg bg-brand-700 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap shrink-0"
-        >
-          {subjectSaving ? '...' : 'Simpan'}
-        </button>
-      </div>
-      {selectedPreset === CUSTOM_SUBJECT_VALUE && (
-        <input
-          id="setting-custom-subject"
-          type="text"
-          maxLength={100}
-          value={customSubject}
-          onChange={(e) => {
-            setCustomSubject(e.target.value);
-            setSubjectError(null);
-            setSubjectSuccess(null);
-          }}
-          placeholder="Nama mata pelajaran manual"
-          aria-label="Nama mata pelajaran manual"
-          className={inputCls}
-        />
-      )}
-      {subjectError && (
-        <div className="flex items-center gap-1.5 text-xs text-red-600">
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>{subjectError}</span>
-        </div>
-      )}
-      {subjectSuccess && (
-        <div className="flex items-center gap-1.5 text-xs text-emerald-700">
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-          <span>{subjectSuccess}</span>
-        </div>
-      )}
-    </form>
+    </div>
   );
 
   return (
@@ -716,7 +1269,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Guru pendamping: hanya Ubah Nama & Ubah Password */}
-      {isCollaborator ? (
+      {isGuruCollaborator ? (
         <div className="mx-auto grid max-w-3xl grid-cols-1 gap-4 md:grid-cols-2">
           <section className="rounded-xl border border-slate-200/80 bg-white p-5">
             {nameSection}
@@ -725,6 +1278,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {passwordSection}
           </section>
         </div>
+      ) : isSupervisorCollaborator ? (
+        /* Supervisor: Ubah Nama, Mata Pelajaran, & Ubah Password */
+        <section className="mx-auto max-w-2xl divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-white">
+          <div className="p-4 sm:p-5">{nameSection}</div>
+          <div className="p-4 sm:p-5">{subjectPickerSection}</div>
+          <div className="p-4 sm:p-5">{passwordSection}</div>
+        </section>
       ) : isEmailPasswordOwner ? (
         /* Akun utama Email/Password: semua pengaturan terlihat ringkas dalam satu layar */
         <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
@@ -742,7 +1302,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <h2 className="text-sm font-semibold text-slate-900">
                   Akun Pengelola Mapel
                 </h2>
-                <span className="text-xs text-slate-400">· {sharedSubject}</span>
               </div>
               <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
                 {members.length} akun
@@ -765,7 +1324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 placeholder="Nama lengkap"
                 aria-label="Nama guru pendamping"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-4"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-6"
               />
               <input
                 id="member-username"
@@ -782,9 +1341,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 placeholder="Username"
                 aria-label="Username login"
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-3"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-6"
               />
-              <div className="relative sm:col-span-3">
+              <div className="relative sm:col-span-4">
                 <input
                   id="member-password"
                   type={showMemberPassword ? 'text' : 'password'}
@@ -816,6 +1375,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )}
                 </button>
               </div>
+              <select
+                id="member-subject"
+                value={memberSubject}
+                onChange={(e) => {
+                  setMemberSubject(e.target.value);
+                  setMemberError(null);
+                  setMemberSuccess(null);
+                }}
+                aria-label="Mata pelajaran pengelola"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-3"
+              >
+                {TEACHER_SUBJECT_ROLES.map((subj) => (
+                  <option key={subj} value={subj}>
+                    {subj}
+                  </option>
+                ))}
+              </select>
+              <select
+                id="member-role"
+                value={memberRole}
+                onChange={(e) => {
+                  setMemberRole(e.target.value as WorkspaceMemberRole);
+                  setMemberError(null);
+                  setMemberSuccess(null);
+                }}
+                aria-label="Role pengelola"
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15 sm:col-span-3"
+              >
+                <option value="guru">Guru</option>
+                <option value="supervisor">Supervisor</option>
+              </select>
               <button
                 type="submit"
                 disabled={memberSaving}
@@ -857,10 +1447,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ) : members.length === 0 ? (
                 <div className="flex h-32 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-[#F8FAFC] px-4 text-center">
                   <p className="text-xs font-medium text-slate-600">
-                    Belum ada guru pendamping pada mapel {sharedSubject}.
+                    Belum ada akun pengelola mapel.
                   </p>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    Isi nama, username, dan password di atas untuk berbagi akses.
+                    Isi nama, username, password, dan mata pelajaran di atas
+                    untuk berbagi akses.
                   </p>
                 </div>
               ) : (
@@ -870,7 +1461,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <tr>
                         <th className="px-3 py-2 whitespace-nowrap">Nama</th>
                         <th className="px-3 py-2 whitespace-nowrap">Username</th>
-                        <th className="px-3 py-2 whitespace-nowrap">Status</th>
+                        <th className="px-3 py-2 whitespace-nowrap">
+                          Mata Pelajaran
+                        </th>
+                        <th className="px-3 py-2 whitespace-nowrap">Role</th>
                         <th className="px-3 py-2 text-right whitespace-nowrap">
                           Aksi
                         </th>
@@ -879,10 +1473,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {members.map((member) => {
                         const isBusy = memberActionUid === member.uid;
+                        const roleLabel =
+                          member.memberRole === 'supervisor'
+                            ? 'Supervisor'
+                            : 'Guru';
                         return (
                           <tr
                             key={member.uid}
-                            className="transition-colors hover:bg-slate-50/70"
+                            className={`transition-colors hover:bg-slate-50/70 ${
+                              member.active ? '' : 'opacity-65'
+                            }`}
                           >
                             <td className="px-3 py-2 font-medium text-slate-900">
                               {member.displayName}
@@ -891,21 +1491,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               {member.username}
                             </td>
                             <td className="px-3 py-2 whitespace-nowrap">
+                              <span className="font-medium text-slate-700">
+                                {member.subjectRole || DEFAULT_SUBJECT}
+                              </span>
+                              {!member.active && (
+                                <span className="ml-1.5 text-[10px] text-slate-400">
+                                  (nonaktif)
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap text-slate-700">
                               <span
-                                className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
-                                  member.active
-                                    ? 'text-emerald-700'
-                                    : 'text-slate-500'
-                                }`}
+                                className={
+                                  member.memberRole === 'supervisor'
+                                    ? 'font-semibold text-brand-700'
+                                    : 'font-medium text-slate-600'
+                                }
                               >
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${
-                                    member.active
-                                      ? 'bg-emerald-500'
-                                      : 'bg-slate-300'
-                                  }`}
-                                />
-                                {member.active ? 'Aktif' : 'Nonaktif'}
+                                {roleLabel}
                               </span>
                             </td>
                             <td className="px-3 py-2 text-right whitespace-nowrap">
@@ -913,18 +1516,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() =>
-                                    handleToggleMemberActive(member)
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
-                                  title={
-                                    member.active
-                                      ? 'Nonaktifkan akses login'
-                                      : 'Aktifkan kembali akses login'
-                                  }
+                                  onClick={() => openEditMember(member)}
+                                  className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-600 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
+                                  title="Edit nama, mata pelajaran & role"
+                                  aria-label={`Edit akun ${member.displayName}`}
                                 >
-                                  <Power className="h-3 w-3" />
-                                  {member.active ? 'Nonaktif' : 'Aktifkan'}
+                                  <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
@@ -949,8 +1546,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <p className="mt-3 text-[11px] text-slate-400">
               Password diamankan sistem autentikasi (tidak disimpan di
-              Firestore). Rekan guru login dengan username &amp; password untuk
-              mengelola mapel {sharedSubject}.
+              Firestore). Setiap rekan guru membuka data nilai sesuai mata
+              pelajaran yang ditentukan di atas.
             </p>
             </section>
 
@@ -1075,6 +1672,164 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </section>
       )}
 
+      {/* Modal Edit Akun Pengelola Mapel */}
+      {editingMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+          onClick={() => {
+            if (!memberActionUid) setEditingMember(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-member-title"
+            onSubmit={handleSaveEditMember}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+          >
+            <div>
+              <h3
+                id="edit-member-title"
+                className="text-base font-semibold text-slate-900"
+              >
+                Edit Pengelola Mapel
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Username:{' '}
+                <span className="font-mono font-medium text-slate-700">
+                  {editingMember.username}
+                </span>
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-member-name"
+                  className="block text-[11px] font-medium text-slate-600"
+                >
+                  Nama Lengkap
+                </label>
+                <input
+                  id="edit-member-name"
+                  type="text"
+                  maxLength={120}
+                  value={editMemberName}
+                  onChange={(e) => {
+                    setEditMemberName(e.target.value);
+                    setEditMemberError(null);
+                  }}
+                  className={inputCls}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-member-subject"
+                  className="block text-[11px] font-medium text-slate-600"
+                >
+                  Mata Pelajaran
+                </label>
+                <select
+                  id="edit-member-subject"
+                  value={editMemberSubject}
+                  onChange={(e) => {
+                    setEditMemberSubject(e.target.value);
+                    setEditMemberError(null);
+                  }}
+                  className={inputCls}
+                >
+                  {TEACHER_SUBJECT_ROLES.map((subj) => (
+                    <option key={subj} value={subj}>
+                      {subj}
+                    </option>
+                  ))}
+                  {!(TEACHER_SUBJECT_ROLES as string[]).includes(
+                    editMemberSubject
+                  ) &&
+                    editMemberSubject && (
+                      <option value={editMemberSubject}>
+                        {editMemberSubject}
+                      </option>
+                    )}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-member-role"
+                  className="block text-[11px] font-medium text-slate-600"
+                >
+                  Role
+                </label>
+                <select
+                  id="edit-member-role"
+                  value={editMemberRole}
+                  onChange={(e) => {
+                    setEditMemberRole(e.target.value as WorkspaceMemberRole);
+                    setEditMemberError(null);
+                  }}
+                  className={inputCls}
+                >
+                  <option value="guru">Guru</option>
+                  <option value="supervisor">Supervisor</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5 rounded-lg border border-slate-200/80 bg-[#F8FAFC] p-3">
+                <label
+                  htmlFor="edit-member-password"
+                  className="block text-[11px] font-medium text-slate-600"
+                >
+                  Ubah Password
+                </label>
+                <input
+                  id="edit-member-password"
+                  type="password"
+                  disabled
+                  value=""
+                  readOnly
+                  placeholder="Hanya dapat diubah pemilik akun"
+                  className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-sm text-slate-400 outline-none"
+                />
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  Perubahan password akun lain tidak dapat dilakukan langsung
+                  dari browser karena pembatasan keamanan autentikasi. Pemilik
+                  akun dapat mengganti password sendiri di menu Setting → Ubah
+                  Password.
+                </p>
+              </div>
+            </div>
+
+            {editMemberError && (
+              <div className="flex items-center gap-1.5 text-xs text-red-600">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{editMemberError}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(memberActionUid)}
+                onClick={() => setEditingMember(null)}
+                className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(memberActionUid)}
+                className="rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 disabled:opacity-50"
+              >
+                {memberActionUid ? 'Menyimpan...' : 'Simpan'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Modal Konfirmasi Cabut Akses */}
       {pendingDeleteMember && (
         <div
@@ -1103,8 +1858,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </span>{' '}
               (<span className="font-mono">{pendingDeleteMember.username}</span>
               ) akan langsung kehilangan akses ke mapel{' '}
-              <span className="font-medium">{sharedSubject}</span>. Data nilai
-              dan kelas tetap aman.
+              <span className="font-medium">
+                {pendingDeleteMember.subjectRole || DEFAULT_SUBJECT}
+              </span>
+              . Data nilai dan kelas tetap aman.
             </p>
             <div className="mt-5 flex justify-end gap-2">
               <button

@@ -17,6 +17,7 @@ import {
   onSnapshot,
   query,
   QueryDocumentSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -41,11 +42,17 @@ import {
   INITIAL_STUDENTS,
 } from '../data/seedData';
 import {
+  AcademicPeriodEntry,
+  AcademicSemester,
   AssessmentConfig,
   ChangeLogAction,
   ChangeLogEntry,
   ClassGender,
   ClassRoom,
+  DEFAULT_ACADEMIC_SEMESTER,
+  DEFAULT_ACADEMIC_YEAR,
+  DEFAULT_PERIOD_KEY,
+  DEFAULT_SUBJECT,
   GradeLevel,
   GradeLockConfig,
   HistoryActor,
@@ -58,6 +65,7 @@ import {
   UserRole,
   UserSubjectRole,
   WorkspaceMember,
+  WorkspaceMemberRole,
 } from '../types/academic';
 import { hashLockPassword } from '../utils/lockCrypto';
 import {
@@ -271,7 +279,7 @@ function consumeLegacyLocalSeed(subjectRole: UserSubjectRole): {
   const { classes, students, config } = parseLegacyLocalStorageData();
 
   const defaultTeacherSubject =
-    subjectRole !== 'Superadmin' ? subjectRole : 'Matematika';
+    subjectRole !== 'Superadmin' ? subjectRole : DEFAULT_SUBJECT;
 
   const seededClasses =
     classes ??
@@ -308,7 +316,7 @@ export function normalizeTeacherSubjectRole(val: unknown): string {
       return trimmed;
     }
   }
-  return 'Matematika';
+  return DEFAULT_SUBJECT;
 }
 
 export function normalizeUserSubjectRole(
@@ -319,12 +327,12 @@ export function normalizeUserSubjectRole(
     const trimmed = val.trim().slice(0, 100);
     if (trimmed) {
       if (role === 'guru' && trimmed === 'Superadmin') {
-        return 'Matematika';
+        return DEFAULT_SUBJECT;
       }
       return trimmed;
     }
   }
-  return role === 'superadmin' ? 'Superadmin' : 'Matematika';
+  return role === 'superadmin' ? 'Superadmin' : DEFAULT_SUBJECT;
 }
 
 export function sanitizeScores(
@@ -407,6 +415,74 @@ function clampFormulaString(val: unknown, fallback: string, maxChars = 300): str
   const raw = typeof val === 'string' ? val.trim() : '';
   const source = raw || fallback.trim() || '0.4 * RATA_UH + 0.3 * PTS + 0.3 * PAS';
   return source.slice(0, maxChars);
+}
+
+function sanitizeAcademicYear(val: unknown): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^\d{4}\/\d{4}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_ACADEMIC_YEAR;
+}
+
+function sanitizeSemester(val: unknown): AcademicSemester {
+  return val === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER;
+}
+
+function sanitizePeriodKey(val: unknown): string {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^[a-zA-Z0-9_\-]{1,64}$/.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return DEFAULT_PERIOD_KEY;
+}
+
+function sanitizeAcademicPeriods(
+  val: unknown,
+  activeYear?: string,
+  activeSemester?: AcademicSemester
+): AcademicPeriodEntry[] {
+  const seen = new Set<string>();
+  const out: AcademicPeriodEntry[] = [];
+
+  const pushEntry = (year: unknown, sem: unknown) => {
+    const cleanYear = sanitizeAcademicYear(year);
+    const cleanSem = sanitizeSemester(sem);
+    const key = `${cleanYear}::${cleanSem}`;
+    if (!seen.has(key) && out.length < 30) {
+      seen.add(key);
+      out.push({ academicYear: cleanYear, semester: cleanSem });
+    }
+  };
+
+  pushEntry(DEFAULT_ACADEMIC_YEAR, DEFAULT_ACADEMIC_SEMESTER);
+
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.academicYear === 'string' && /^\d{4}\/\d{4}$/.test(rec.academicYear.trim())) {
+          pushEntry(rec.academicYear, rec.semester);
+        }
+      }
+    }
+  }
+
+  if (activeYear && /^\d{4}\/\d{4}$/.test(activeYear.trim())) {
+    pushEntry(activeYear, activeSemester);
+  }
+
+  out.sort((a, b) => {
+    const yCmp = a.academicYear.localeCompare(b.academicYear);
+    if (yCmp !== 0) return yCmp;
+    return a.semester === b.semester ? 0 : a.semester === 'Ganjil' ? -1 : 1;
+  });
+
+  return out;
 }
 
 function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
@@ -511,6 +587,15 @@ function sanitizeConfigPayload(config: AssessmentConfig, ownerId: string) {
     roundingModeByGrade,
     roundingDecimals: roundingDecimalsByGrade['10'],
     roundingDecimalsByGrade,
+    academicYear: sanitizeAcademicYear(config.academicYear),
+    semester: sanitizeSemester(config.semester),
+    academicPeriodLocked: Boolean(config.academicPeriodLocked),
+    academicPeriods: sanitizeAcademicPeriods(
+      config.academicPeriods,
+      config.academicYear,
+      config.semester
+    ),
+    subjectLocked: Boolean(config.subjectLocked),
   };
 }
 
@@ -660,6 +745,15 @@ function mapDocToConfig(data: Record<string, unknown>): AssessmentConfig {
     roundingDecimalsByGrade,
     scoresLocked: legacyLocked,
     scoresLockedByGrade,
+    academicYear: sanitizeAcademicYear(data.academicYear),
+    semester: sanitizeSemester(data.semester),
+    academicPeriodLocked: data.academicPeriodLocked === true,
+    academicPeriods: sanitizeAcademicPeriods(
+      data.academicPeriods,
+      sanitizeAcademicYear(data.academicYear),
+      sanitizeSemester(data.semester)
+    ),
+    subjectLocked: data.subjectLocked === true,
   };
 }
 
@@ -755,6 +849,7 @@ export async function ensureUserWorkspaceInitialized(
     const memberPath = `users/${ownerUid}/members/${uid}`;
     let memberActive = false;
     let memberSubject = normalizeUserSubjectRole(userData.subjectRole, 'guru');
+    let memberRole: WorkspaceMemberRole = normalizeMemberRole(userData.memberRole);
     try {
       const memberSnap = await getDoc(doc(db, 'users', ownerUid, 'members', uid));
       if (memberSnap.exists()) {
@@ -762,6 +857,9 @@ export async function ensureUserWorkspaceInitialized(
         memberActive = mData.active === true;
         if (typeof mData.subjectRole === 'string' && mData.subjectRole.trim()) {
           memberSubject = normalizeUserSubjectRole(mData.subjectRole, 'guru');
+        }
+        if (typeof mData.memberRole === 'string') {
+          memberRole = normalizeMemberRole(mData.memberRole);
         }
       }
     } catch (error) {
@@ -784,6 +882,7 @@ export async function ensureUserWorkspaceInitialized(
       displayName: resolvedDisplayName,
       role: 'guru',
       subjectRole: memberSubject,
+      memberRole,
       provisionedBy: normalizeProvisionedBy(userData.provisionedBy),
       workspaceOwnerId: ownerUid,
       active: memberActive,
@@ -890,7 +989,7 @@ export async function ensureUserWorkspaceInitialized(
       email: safeEmail,
       displayName: defaultDisplayName,
       role: initialRole,
-      subjectRole: initialRole === 'superadmin' ? 'Superadmin' : 'Matematika',
+      subjectRole: initialRole === 'superadmin' ? 'Superadmin' : DEFAULT_SUBJECT,
       provisionedBy: 'self',
       active: true,
     };
@@ -934,7 +1033,7 @@ export async function ensureUserWorkspaceInitialized(
       ownerId: uid,
       name: clampString(cls.name, 'Kelas 10', 80),
       grade: clampGrade(cls.grade),
-      subject: clampString(cls.subject, 'Matematika', 100),
+      subject: clampString(cls.subject, DEFAULT_SUBJECT, 100),
       kkm: clampKkm(cls.kkm),
     };
   });
@@ -1378,6 +1477,9 @@ export function subscribeUserProfile(
         displayName: String(data.displayName ?? ''),
         role,
         subjectRole: normalizeUserSubjectRole(data.subjectRole, role),
+        ...(workspaceOwnerId
+          ? { memberRole: normalizeMemberRole(data.memberRole) }
+          : {}),
         provisionedBy:
           data.provisionedBy === 'superadmin'
             ? 'superadmin'
@@ -1400,11 +1502,16 @@ export function subscribeUserProfile(
   );
 }
 
+function normalizeMemberRole(value: unknown): WorkspaceMemberRole {
+  return value === 'supervisor' ? 'supervisor' : 'guru';
+}
+
 export function subscribeMemberAccess(
   ownerUid: string,
   memberUid: string,
   onRevoked: () => void,
-  onSubjectUpdated?: (subjectRole: string) => void
+  onSubjectUpdated?: (subjectRole: string) => void,
+  onRoleUpdated?: (memberRole: WorkspaceMemberRole) => void
 ): Unsubscribe {
   const path = `users/${ownerUid}/members/${memberUid}`;
   return onSnapshot(
@@ -1417,6 +1524,9 @@ export function subscribeMemberAccess(
       const nextSubj = snapshot.data().subjectRole;
       if (onSubjectUpdated && typeof nextSubj === 'string' && nextSubj.trim()) {
         onSubjectUpdated(nextSubj.trim());
+      }
+      if (onRoleUpdated) {
+        onRoleUpdated(normalizeMemberRole(snapshot.data().memberRole));
       }
     },
     (error) => {
@@ -1446,7 +1556,8 @@ export function subscribeWorkspaceMembers(
           username: String(data.username ?? ''),
           displayName: String(data.displayName ?? ''),
           role: 'member',
-          subjectRole: String(data.subjectRole ?? 'Matematika'),
+          memberRole: normalizeMemberRole(data.memberRole),
+          subjectRole: String(data.subjectRole ?? DEFAULT_SUBJECT),
           active: data.active !== false,
           createdAt: timestampToIso(data.createdAt),
         };
@@ -1462,7 +1573,8 @@ export function subscribeWorkspaceMembers(
 
 export async function provisionWorkspaceMember(input: {
   ownerUid: string;
-  ownerSubjectRole: string;
+  subjectRole: string;
+  memberRole: WorkspaceMemberRole;
   displayName: string;
   username: string;
   password: string;
@@ -1475,7 +1587,8 @@ export async function provisionWorkspaceMember(input: {
   }
   const cleanDisplayName = clampString(input.displayName, cleanUsername, 120);
   const cleanEmail = `${cleanUsername}@${USERNAME_AUTH_DOMAIN}`;
-  const cleanSubjectRole = normalizeTeacherSubjectRole(input.ownerSubjectRole);
+  const cleanSubjectRole = normalizeTeacherSubjectRole(input.subjectRole);
+  const cleanMemberRole = normalizeMemberRole(input.memberRole);
 
   const newUid = await createSecondaryAuthAccount(cleanEmail, input.password);
   const batchPath = `users/${newUid}`;
@@ -1488,6 +1601,7 @@ export async function provisionWorkspaceMember(input: {
       email: cleanEmail,
       displayName: cleanDisplayName,
       role: 'guru',
+      memberRole: cleanMemberRole,
       subjectRole: cleanSubjectRole,
       provisionedBy: 'owner',
       workspaceOwnerId: input.ownerUid,
@@ -1501,6 +1615,7 @@ export async function provisionWorkspaceMember(input: {
       username: cleanUsername,
       displayName: cleanDisplayName,
       role: 'member',
+      memberRole: cleanMemberRole,
       subjectRole: cleanSubjectRole,
       active: true,
       createdAt: serverTimestamp(),
@@ -1517,9 +1632,47 @@ export async function provisionWorkspaceMember(input: {
     username: cleanUsername,
     displayName: cleanDisplayName,
     role: 'member',
+    memberRole: cleanMemberRole,
     subjectRole: cleanSubjectRole,
     active: true,
   };
+}
+
+export async function updateWorkspaceMember(
+  ownerUid: string,
+  memberUid: string,
+  patch: {
+    displayName: string;
+    subjectRole: string;
+    memberRole: WorkspaceMemberRole;
+    active: boolean;
+  }
+): Promise<void> {
+  const path = `users/${ownerUid}/members/${memberUid}`;
+  const cleanName = clampString(patch.displayName, 'Guru', 120);
+  const cleanSubjectRole = normalizeTeacherSubjectRole(patch.subjectRole);
+  const cleanMemberRole = normalizeMemberRole(patch.memberRole);
+  const cleanActive = Boolean(patch.active);
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', ownerUid, 'members', memberUid), {
+      displayName: cleanName,
+      subjectRole: cleanSubjectRole,
+      memberRole: cleanMemberRole,
+      active: cleanActive,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', memberUid), {
+      displayName: cleanName,
+      subjectRole: cleanSubjectRole,
+      memberRole: cleanMemberRole,
+      active: cleanActive,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function toggleWorkspaceMemberActive(
@@ -1585,16 +1738,52 @@ export async function updateOwnProfileName(
   return cleanName;
 }
 
+export async function updateOwnSubjectOnly(
+  uid: string,
+  role: UserRole,
+  nextSubject: string,
+  workspaceOwnerId?: string
+): Promise<string> {
+  const cleanSubject = clampString(nextSubject, DEFAULT_SUBJECT, 100);
+  const resolvedSubject =
+    role === 'guru' && cleanSubject.toLowerCase() === 'superadmin'
+      ? DEFAULT_SUBJECT
+      : cleanSubject;
+  const path = `users/${uid}`;
+  try {
+    if (workspaceOwnerId && workspaceOwnerId !== uid) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', uid), {
+        subjectRole: resolvedSubject,
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'users', workspaceOwnerId, 'members', uid), {
+        subjectRole: resolvedSubject,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } else {
+      await updateDoc(doc(db, 'users', uid), {
+        subjectRole: resolvedSubject,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+  return resolvedSubject;
+}
+
 export async function updateOwnSubjectAndClasses(
   uid: string,
   role: UserRole,
   nextSubject: string,
   classIds: string[]
 ): Promise<string> {
-  const cleanSubject = clampString(nextSubject, 'Matematika', 100);
+  const cleanSubject = clampString(nextSubject, DEFAULT_SUBJECT, 100);
   const resolvedSubject =
     role === 'guru' && cleanSubject === 'Superadmin'
-      ? 'Matematika'
+      ? DEFAULT_SUBJECT
       : cleanSubject;
   const path = `users/${uid}`;
   try {
@@ -1712,14 +1901,22 @@ export function subscribeWorkspace(
           typeof data.baseName === 'string' && data.baseName.trim()
             ? data.baseName.trim()
             : undefined;
+        const rawSubjects = Array.isArray(data.subjects)
+          ? (data.subjects as unknown[])
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => item.trim())
+              .filter((item) => item.length > 0)
+          : [];
         return {
           id: String(data.id ?? d.id),
           name: String(data.name ?? 'Kelas'),
           ...(baseName ? { baseName } : {}),
           ...(gender ? { gender } : {}),
           grade: clampGrade(Number(data.grade ?? 10)),
-          subject: String(data.subject ?? 'Mata Pelajaran Umum'),
+          subject: String(data.subject ?? DEFAULT_SUBJECT),
+          ...(rawSubjects.length > 0 ? { subjects: rawSubjects } : {}),
           kkm: typeof data.kkm === 'number' ? data.kkm : 75,
+          periodKey: sanitizePeriodKey(data.periodKey),
           createdAt: timestampToIso(data.createdAt),
         };
       });
@@ -1745,6 +1942,7 @@ export function subscribeWorkspace(
           nis: String(data.nis ?? ''),
           name: String(data.name ?? ''),
           classId: String(data.classId ?? ''),
+          periodKey: sanitizePeriodKey(data.periodKey),
           scores: sanitizeScores(
             (data.scores ?? {}) as Record<string, number | null>
           ),
@@ -1765,12 +1963,107 @@ export function subscribeWorkspace(
   };
 }
 
+export function getAssessmentDocId(periodKey?: string): string {
+  if (!periodKey || periodKey === DEFAULT_PERIOD_KEY) {
+    return 'assessment';
+  }
+  return `assessment_${sanitizePeriodKey(periodKey)}`;
+}
+
+export function buildDefaultPeriodConfig(
+  baseConfig?: Partial<
+    Pick<
+      AssessmentConfig,
+      | 'academicYear'
+      | 'semester'
+      | 'academicPeriodLocked'
+      | 'academicPeriods'
+      | 'kkm'
+    >
+  >
+): AssessmentConfig {
+  const cloneRegMap = (
+    src: Record<GradeLevel, Record<string, RegressionBounds>>
+  ): Record<GradeLevel, Record<string, RegressionBounds>> => ({
+    10: Object.fromEntries(
+      Object.entries(src[10] ?? {}).map(([k, v]) => [k, { ...v }])
+    ),
+    11: Object.fromEntries(
+      Object.entries(src[11] ?? {}).map(([k, v]) => [k, { ...v }])
+    ),
+    12: Object.fromEntries(
+      Object.entries(src[12] ?? {}).map(([k, v]) => [k, { ...v }])
+    ),
+  });
+
+  return {
+    uhCountByGrade: { 10: 3, 11: 3, 12: 3 },
+    hasPTS: true,
+    hasPAS: true,
+    formula: 'RATA_UH',
+    formulaByGrade: {
+      10: 'RATA_UH',
+      11: 'RATA_UH',
+      12: 'RATA_UH',
+    },
+    kkm:
+      typeof baseConfig?.kkm === 'number' && Number.isFinite(baseConfig.kkm)
+        ? clampKkm(baseConfig.kkm)
+        : INITIAL_CONFIG.kkm,
+    uhTitlesByGrade: {
+      10: { UH1: 'UH 1', UH2: 'UH 2', UH3: 'UH 3' },
+      11: { UH1: 'UH 1', UH2: 'UH 2', UH3: 'UH 3' },
+      12: { UH1: 'UH 1', UH2: 'UH 2', UH3: 'UH 3' },
+    },
+    regressionByGrade: cloneRegMap(INITIAL_CONFIG.regressionByGrade),
+    regressionScopeByGrade: { 10: 'all', 11: 'all', 12: 'all' },
+    regressionByGradePutra: cloneRegMap(INITIAL_CONFIG.regressionByGrade),
+    regressionByGradePutri: cloneRegMap(INITIAL_CONFIG.regressionByGrade),
+    roundingMode: 'none',
+    roundingModeByGrade: { 10: 'none', 11: 'none', 12: 'none' },
+    roundingDecimals: 0,
+    roundingDecimalsByGrade: { 10: 0, 11: 0, 12: 0 },
+    scoresLocked: false,
+    scoresLockedByGrade: { 10: false, 11: false, 12: false },
+    academicYear: baseConfig?.academicYear ?? DEFAULT_ACADEMIC_YEAR,
+    semester: baseConfig?.semester ?? DEFAULT_ACADEMIC_SEMESTER,
+    academicPeriodLocked: Boolean(baseConfig?.academicPeriodLocked),
+    academicPeriods: baseConfig?.academicPeriods,
+    subjectLocked: false,
+  };
+}
+
+export function subscribePeriodConfig(
+  uid: string,
+  periodKey: string,
+  onPeriodConfig: (config: AssessmentConfig | null) => void
+): Unsubscribe {
+  const settingId = getAssessmentDocId(periodKey);
+  const path = `users/${uid}/settings/${settingId}`;
+  return onSnapshot(
+    doc(db, 'users', uid, 'settings', settingId),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onPeriodConfig(null);
+        return;
+      }
+      onPeriodConfig(mapDocToConfig(snapshot.data()));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
 export async function saveConfigDoc(
   uid: string,
   config: AssessmentConfig,
-  prevConfig?: AssessmentConfig | null
+  prevConfig?: AssessmentConfig | null,
+  periodKey?: string
 ): Promise<void> {
-  const path = `users/${uid}/settings/assessment`;
+  const settingId = getAssessmentDocId(periodKey);
+  const isPeriodDoc = settingId !== 'assessment';
+  const path = `users/${uid}/settings/${settingId}`;
   try {
     const payload = sanitizeConfigPayload(config, uid);
     const fullFields: Record<string, unknown> = {
@@ -1810,10 +2103,76 @@ export async function saveConfigDoc(
     }
 
     patch.updatedAt = serverTimestamp();
-    await updateDoc(doc(db, 'users', uid, 'settings', 'assessment'), patch);
+    const docRef = doc(db, 'users', uid, 'settings', settingId);
+    let activeOp: OperationType = OperationType.UPDATE;
+    let activeKeys = Object.keys(patch);
+    try {
+      if (isPeriodDoc) {
+        await runTransaction(db, async (tx) => {
+          activeOp = OperationType.GET;
+          const existingSnap = await tx.get(docRef);
+          if (!existingSnap.exists()) {
+            const createData = {
+              ...payload,
+              scoresLocked: false,
+              scoresLockedByGrade: {
+                '10': Boolean(config.scoresLockedByGrade?.[10]),
+                '11': Boolean(config.scoresLockedByGrade?.[11]),
+                '12': Boolean(config.scoresLockedByGrade?.[12]),
+              },
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            activeOp = OperationType.CREATE;
+            activeKeys = Object.keys(createData);
+            tx.set(docRef, createData);
+            return;
+          }
+          activeOp = OperationType.UPDATE;
+          activeKeys = Object.keys(patch);
+          tx.update(docRef, patch);
+        });
+        return;
+      }
+      await updateDoc(docRef, patch);
+    } catch (opError) {
+      const baseMsg = opError instanceof Error ? opError.message : String(opError);
+      handleFirestoreError(
+        new Error(`${baseMsg} [keys: ${activeKeys.join(',')}]`),
+        activeOp,
+        path
+      );
+    }
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('{"error":')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+function sanitizeClassSubjects(
+  subjects: string[] | undefined,
+  fallbackSubject?: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(subjects)) {
+    for (const raw of subjects) {
+      if (typeof raw !== 'string') continue;
+      const trimmed = raw.trim().slice(0, 100);
+      if (!trimmed || trimmed.toLowerCase() === 'superadmin') continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key) && out.length < 20) {
+        seen.add(key);
+        out.push(trimmed);
+      }
+    }
+  }
+  if (out.length === 0) {
+    out.push(clampString(fallbackSubject ?? DEFAULT_SUBJECT, DEFAULT_SUBJECT, 100));
+  }
+  return out;
 }
 
 export async function createClassDoc(
@@ -1828,6 +2187,8 @@ export async function createClassDoc(
       : undefined;
     const cleanGender: ClassGender | undefined =
       cls.gender === 'Putra' || cls.gender === 'Putri' ? cls.gender : undefined;
+    const cleanSubject = clampString(cls.subject, DEFAULT_SUBJECT, 100);
+    const cleanSubjects = sanitizeClassSubjects(cls.subjects, cleanSubject);
     await setDoc(doc(db, 'users', uid, 'classes', safeId), {
       id: safeId,
       ownerId: uid,
@@ -1835,8 +2196,10 @@ export async function createClassDoc(
       ...(cleanBaseName ? { baseName: cleanBaseName } : {}),
       ...(cleanGender ? { gender: cleanGender } : {}),
       grade: clampGrade(cls.grade),
-      subject: clampString(cls.subject, 'Mata Pelajaran Umum', 100),
+      subject: cleanSubject,
+      subjects: cleanSubjects,
       kkm: clampKkm(cls.kkm),
+      periodKey: sanitizePeriodKey(cls.periodKey),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1854,6 +2217,7 @@ export async function updateClassDoc(
     gender?: ClassGender;
     grade: GradeLevel;
     subject: string;
+    subjects?: string[];
     kkm: number;
   }
 ): Promise<void> {
@@ -1864,15 +2228,40 @@ export async function updateClassDoc(
       : undefined;
     const cleanGender: ClassGender | undefined =
       data.gender === 'Putra' || data.gender === 'Putri' ? data.gender : undefined;
-    await updateDoc(doc(db, 'users', uid, 'classes', classId), {
+    const cleanSubject = clampString(data.subject, DEFAULT_SUBJECT, 100);
+    const payload: Record<string, unknown> = {
       name: clampString(data.name, 'Kelas', 80),
       ...(cleanBaseName ? { baseName: cleanBaseName } : {}),
       ...(cleanGender ? { gender: cleanGender } : {}),
       grade: clampGrade(data.grade),
-      subject: clampString(data.subject, 'Mata Pelajaran Umum', 100),
+      subject: cleanSubject,
       kkm: clampKkm(data.kkm),
       updatedAt: serverTimestamp(),
+    };
+    if (Array.isArray(data.subjects) && data.subjects.length > 0) {
+      payload.subjects = sanitizeClassSubjects(data.subjects, cleanSubject);
+    }
+    await updateDoc(doc(db, 'users', uid, 'classes', classId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateClassSubjectsDoc(
+  uid: string,
+  classId: string,
+  subjects: string[],
+  primarySubject?: string
+): Promise<string[]> {
+  const path = `users/${uid}/classes/${classId}`;
+  const cleanSubjects = sanitizeClassSubjects(subjects, primarySubject);
+  try {
+    await updateDoc(doc(db, 'users', uid, 'classes', classId), {
+      subjects: cleanSubjects,
+      subject: cleanSubjects[0],
+      updatedAt: serverTimestamp(),
     });
+    return cleanSubjects;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1912,6 +2301,7 @@ export async function createStudentDoc(
       nis: clampString(student.nis, '0000', 40),
       name: clampString(student.name, 'Murid', 120),
       classId: sanitizeDocId(student.classId, 'cls'),
+      periodKey: sanitizePeriodKey(student.periodKey),
       scores: sanitizeScores(student.scores),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1996,6 +2386,7 @@ export async function batchCreateStudentDocs(
           nis: clampString(s.nis, '0000', 40),
           name: clampString(s.name, 'Murid', 120),
           classId: sanitizeDocId(s.classId, 'cls'),
+          periodKey: sanitizePeriodKey(s.periodKey),
           scores: sanitizeScores(s.scores),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2058,6 +2449,7 @@ export async function applyExcelImportToFirestore(
             grade: clampGrade(cls.grade),
             subject: clampString(cls.subject, 'Mata Pelajaran Umum', 100),
             kkm: clampKkm(cls.kkm),
+            periodKey: sanitizePeriodKey(cls.periodKey),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -2074,6 +2466,114 @@ export async function applyExcelImportToFirestore(
     uid,
     updatedStudents.map((s) => ({ studentId: s.id, scores: s.scores }))
   );
+}
+
+export function makePeriodScopedId(
+  sourceId: string,
+  targetPeriodKey: string
+): string {
+  const cleanKey = sanitizePeriodKey(targetPeriodKey);
+  const cleanSrc = sanitizeDocId(sourceId, 'item');
+  const prefix = `${cleanKey}-`;
+  if (cleanSrc.startsWith(prefix)) return cleanSrc.slice(0, 128);
+  const combined = `${prefix}${cleanSrc}`;
+  if (combined.length <= 128) return combined;
+  const tail = cleanSrc.slice(-(128 - prefix.length));
+  return `${prefix}${tail}`;
+}
+
+export async function seedGenapPeriodFromGanjilDoc(
+  uid: string,
+  sourceClasses: ClassRoom[],
+  sourceStudents: Student[],
+  sourceFinalByStudentId: Map<string, number>,
+  targetPeriodKey: string
+): Promise<{ classes: ClassRoom[]; students: Student[] }> {
+  const cleanTargetKey = sanitizePeriodKey(targetPeriodKey);
+  if (sourceClasses.length === 0) {
+    return { classes: [], students: [] };
+  }
+
+  const classIdMap = new Map<string, string>();
+  const nowIso = new Date().toISOString();
+  const nextClasses: ClassRoom[] = sourceClasses.map((cls) => {
+    const newId = makePeriodScopedId(cls.id, cleanTargetKey);
+    classIdMap.set(cls.id, newId);
+    return {
+      id: newId,
+      name: cls.name,
+      ...(cls.baseName ? { baseName: cls.baseName } : {}),
+      ...(cls.gender ? { gender: cls.gender } : {}),
+      grade: cls.grade,
+      subject: cls.subject,
+      ...(Array.isArray(cls.subjects) && cls.subjects.length > 0
+        ? { subjects: sanitizeClassSubjects(cls.subjects, cls.subject) }
+        : {}),
+      kkm: cls.kkm,
+      periodKey: cleanTargetKey,
+      createdAt: nowIso,
+    };
+  });
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < nextClasses.length; i += CHUNK_SIZE) {
+    const chunk = nextClasses.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      for (const cls of chunk) {
+        const cleanBaseName = cls.baseName?.trim()
+          ? clampString(cls.baseName, 'Kelas', 60)
+          : undefined;
+        const cleanGender: ClassGender | undefined =
+          cls.gender === 'Putra' || cls.gender === 'Putri'
+            ? cls.gender
+            : undefined;
+        batch.set(doc(db, 'users', uid, 'classes', cls.id), {
+          id: cls.id,
+          ownerId: uid,
+          name: clampString(cls.name, 'Kelas', 80),
+          ...(cleanBaseName ? { baseName: cleanBaseName } : {}),
+          ...(cleanGender ? { gender: cleanGender } : {}),
+          grade: clampGrade(cls.grade),
+          subject: clampString(cls.subject, DEFAULT_SUBJECT, 100),
+          ...(Array.isArray(cls.subjects) && cls.subjects.length > 0
+            ? { subjects: sanitizeClassSubjects(cls.subjects, cls.subject) }
+            : {}),
+          kkm: clampKkm(cls.kkm),
+          periodKey: cleanTargetKey,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/classes`);
+    }
+  }
+
+  const nextStudents: Student[] = [];
+  for (const s of sourceStudents) {
+    const mappedClassId = classIdMap.get(s.classId);
+    if (!mappedClassId) continue;
+    const prevFinal = sourceFinalByStudentId.get(s.id);
+    const hasPrevFinal =
+      typeof prevFinal === 'number' && Number.isFinite(prevFinal);
+    const initialScores: Record<string, number | null> = hasPrevFinal
+      ? { NILAI_SEBELUMNYA: Math.max(0, Math.min(100, Math.round(prevFinal * 100) / 100)) }
+      : {};
+    nextStudents.push({
+      id: makePeriodScopedId(s.id, cleanTargetKey),
+      nis: s.nis,
+      name: s.name,
+      classId: mappedClassId,
+      periodKey: cleanTargetKey,
+      scores: sanitizeScores(initialScores),
+    });
+  }
+
+  await batchCreateStudentDocs(uid, nextStudents);
+
+  return { classes: nextClasses, students: nextStudents };
 }
 
 const ALLOWED_CHANGE_LOG_ACTIONS = new Set<ChangeLogAction>([
@@ -2261,19 +2761,112 @@ export async function fetchWorkspaceHistoryCount(
 
 export async function setGradeScoresLockedDoc(
   workspaceUid: string,
-  nextMap: Record<GradeLevel, boolean>
+  nextMap: Record<GradeLevel, boolean>,
+  periodKey?: string
 ): Promise<void> {
-  const path = `users/${workspaceUid}/settings/assessment`;
+  const settingId = getAssessmentDocId(periodKey);
+  const isPeriodDoc = settingId !== 'assessment';
+  const path = `users/${workspaceUid}/settings/${settingId}`;
+  const docRef = doc(db, 'users', workspaceUid, 'settings', settingId);
+  const lockedPayload = {
+    '10': Boolean(nextMap[10]),
+    '11': Boolean(nextMap[11]),
+    '12': Boolean(nextMap[12]),
+  };
+  let activeOp: OperationType = OperationType.UPDATE;
   try {
-    await updateDoc(doc(db, 'users', workspaceUid, 'settings', 'assessment'), {
-      scoresLockedByGrade: {
-        '10': Boolean(nextMap[10]),
-        '11': Boolean(nextMap[11]),
-        '12': Boolean(nextMap[12]),
-      },
+    if (isPeriodDoc) {
+      await runTransaction(db, async (tx) => {
+        activeOp = OperationType.GET;
+        const existingSnap = await tx.get(docRef);
+        if (!existingSnap.exists()) {
+          const base = sanitizeConfigPayload(
+            buildDefaultPeriodConfig(),
+            workspaceUid
+          );
+          activeOp = OperationType.CREATE;
+          tx.set(docRef, {
+            ...base,
+            scoresLocked: false,
+            scoresLockedByGrade: lockedPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        }
+        activeOp = OperationType.UPDATE;
+        tx.update(docRef, {
+          scoresLockedByGrade: lockedPayload,
+          scoresLocked: false,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      return;
+    }
+    await updateDoc(docRef, {
+      scoresLockedByGrade: lockedPayload,
       scoresLocked: false,
       updatedAt: serverTimestamp(),
     });
+  } catch (error) {
+    handleFirestoreError(error, activeOp, path);
+  }
+}
+
+export async function saveSubjectLockDoc(
+  workspaceUid: string,
+  subjectLocked: boolean
+): Promise<boolean> {
+  const path = `users/${workspaceUid}/settings/assessment`;
+  const cleanLocked = Boolean(subjectLocked);
+  try {
+    await updateDoc(doc(db, 'users', workspaceUid, 'settings', 'assessment'), {
+      subjectLocked: cleanLocked,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanLocked;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveAcademicPeriodDoc(
+  workspaceUid: string,
+  period: {
+    academicYear: string;
+    semester: AcademicSemester;
+    academicPeriodLocked: boolean;
+    academicPeriods?: AcademicPeriodEntry[];
+  }
+): Promise<{
+  academicYear: string;
+  semester: AcademicSemester;
+  academicPeriodLocked: boolean;
+  academicPeriods: AcademicPeriodEntry[];
+}> {
+  const path = `users/${workspaceUid}/settings/assessment`;
+  const cleanYear = sanitizeAcademicYear(period.academicYear);
+  const cleanSemester = sanitizeSemester(period.semester);
+  const cleanLocked = Boolean(period.academicPeriodLocked);
+  const cleanPeriods = sanitizeAcademicPeriods(
+    period.academicPeriods,
+    cleanYear,
+    cleanSemester
+  );
+  try {
+    await updateDoc(doc(db, 'users', workspaceUid, 'settings', 'assessment'), {
+      academicYear: cleanYear,
+      semester: cleanSemester,
+      academicPeriodLocked: cleanLocked,
+      academicPeriods: cleanPeriods,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      academicYear: cleanYear,
+      semester: cleanSemester,
+      academicPeriodLocked: cleanLocked,
+      academicPeriods: cleanPeriods,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

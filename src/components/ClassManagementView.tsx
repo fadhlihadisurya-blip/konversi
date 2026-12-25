@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   Check,
   Pencil,
   Plus,
@@ -10,7 +11,14 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { ClassGender, ClassRoom, GradeLevel, Student } from '../types/academic';
+import {
+  ClassGender,
+  ClassRoom,
+  getClassSubjects,
+  GradeLevel,
+  Student,
+  TEACHER_SUBJECT_ROLES,
+} from '../types/academic';
 import {
   formatClassFullName,
   GRADE_LEVELS,
@@ -41,6 +49,7 @@ interface ClassManagementViewProps {
       kkm: number;
     }
   ) => void;
+  onUpdateClassSubjects: (id: string, subjects: string[]) => void;
   onDeleteClass: (id: string) => void;
   onBulkAddStudentsClick: (classRoom: ClassRoom) => void;
   onEditStudentClick: (student: Student) => void;
@@ -55,6 +64,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
   students,
   onCreateClass,
   onUpdateClass,
+  onUpdateClassSubjects,
   onDeleteClass,
   onBulkAddStudentsClick,
   onEditStudentClick,
@@ -81,17 +91,26 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
     grade: GradeLevel;
     studentCount: number;
   } | null>(null);
+  const [subjectsModalClass, setSubjectsModalClass] = useState<ClassRoom | null>(
+    null
+  );
+  const [checkedSubjects, setCheckedSubjects] = useState<string[]>([]);
+  const [customSubjectInput, setCustomSubjectInput] = useState('');
+  const [subjectsModalError, setSubjectsModalError] = useState<string | null>(
+    null
+  );
 
   useEffect(() => {
-    if (!pendingDeleteClass) return;
+    if (!pendingDeleteClass && !subjectsModalClass) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPendingDeleteClass(null);
+        setSubjectsModalClass(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingDeleteClass]);
+  }, [pendingDeleteClass, subjectsModalClass]);
 
   const selectedClass = useMemo(
     () => classes.find((c) => c.id === activeClassId) ?? classes[0] ?? null,
@@ -196,6 +215,74 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
     setEditingClassId(null);
     setEditError(null);
   };
+
+  const openSubjectsModal = (cls: ClassRoom) => {
+    setCheckedSubjects(getClassSubjects(cls));
+    setCustomSubjectInput('');
+    setSubjectsModalError(null);
+    setSubjectsModalClass(cls);
+  };
+
+  const toggleCheckedSubject = (subjectName: string) => {
+    const key = subjectName.trim().toLowerCase();
+    setSubjectsModalError(null);
+    setCheckedSubjects((prev) => {
+      const exists = prev.some((s) => s.trim().toLowerCase() === key);
+      if (exists) {
+        return prev.filter((s) => s.trim().toLowerCase() !== key);
+      }
+      return [...prev, subjectName.trim()];
+    });
+  };
+
+  const handleAddCustomSubjectOption = () => {
+    const trimmed = customSubjectInput.trim();
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === 'superadmin') {
+      setSubjectsModalError('Nama mata pelajaran tidak valid.');
+      return;
+    }
+    if (trimmed.length > 100) {
+      setSubjectsModalError('Nama mata pelajaran maksimal 100 karakter.');
+      return;
+    }
+    const key = trimmed.toLowerCase();
+    setSubjectsModalError(null);
+    setCheckedSubjects((prev) =>
+      prev.some((s) => s.trim().toLowerCase() === key) ? prev : [...prev, trimmed]
+    );
+    setCustomSubjectInput('');
+  };
+
+  const handleSaveClassSubjects = () => {
+    if (!subjectsModalClass) return;
+    if (checkedSubjects.length === 0) {
+      setSubjectsModalError('Pilih minimal 1 mata pelajaran untuk kelas ini.');
+      return;
+    }
+    onUpdateClassSubjects(subjectsModalClass.id, checkedSubjects);
+    setSubjectsModalClass(null);
+  };
+
+  const modalSubjectOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (val: string) => {
+      const trimmed = val.trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(trimmed);
+      }
+    };
+    for (const s of TEACHER_SUBJECT_ROLES) push(s);
+    if (subjectsModalClass) {
+      for (const s of getClassSubjects(subjectsModalClass)) push(s);
+    }
+    for (const s of checkedSubjects) push(s);
+    return out;
+  }, [subjectsModalClass, checkedSubjects]);
 
   return (
     <div className="space-y-6">
@@ -498,7 +585,7 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                               <span>Kelas {cls.grade}</span>
                               <span aria-hidden="true">·</span>
-                              <span>{cls.subject}</span>
+                              <span>{getClassSubjects(cls).join(', ')}</span>
                               <span aria-hidden="true">·</span>
                               <span className="tabular-nums">{count} Murid</span>
                             </div>
@@ -557,20 +644,30 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
                 {selectedClass
-                  ? `${selectedClass.subject} · ${classStudents.length} murid terdaftar`
+                  ? `${getClassSubjects(selectedClass).join(', ')} · ${classStudents.length} murid terdaftar`
                   : 'Pilih kelas di sebelah kiri untuk melihat anggota kelas.'}
               </p>
             </div>
 
             {selectedClass && (
-              <button
-                type="button"
-                onClick={() => onBulkAddStudentsClick(selectedClass)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                Tambah Murid ke {selectedClass.name}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openSubjectsModal(selectedClass)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 whitespace-nowrap shrink-0"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  Mapel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onBulkAddStudentsClick(selectedClass)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  Tambah Murid ke {selectedClass.name}
+                </button>
+              </div>
             )}
           </div>
 
@@ -710,6 +807,161 @@ export const ClassManagementView: React.FC<ClassManagementViewProps> = ({
                 className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700 whitespace-nowrap shrink-0"
               >
                 Ya, Hapus Kelas
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {subjectsModalClass && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="class-subjects-modal-title"
+          onClick={() => setSubjectsModalClass(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl border border-slate-200/90 bg-white shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200/80 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
+                  <BookOpen className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2
+                    id="class-subjects-modal-title"
+                    className="text-base font-semibold tracking-tight text-slate-900"
+                  >
+                    Mata Pelajaran Kelas
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {subjectsModalClass.name} · Kelas {subjectsModalClass.grade}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubjectsModalClass(null)}
+                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                aria-label="Tutup dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 px-6 py-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">
+                  Centang mata pelajaran yang dipelajari di kelas ini ({checkedSubjects.length} dipilih).
+                </p>
+                {(() => {
+                  const allSelected =
+                    modalSubjectOptions.length > 0 &&
+                    modalSubjectOptions.every((subj) =>
+                      checkedSubjects.some(
+                        (s) => s.trim().toLowerCase() === subj.toLowerCase()
+                      )
+                    );
+                  return (
+                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        onChange={() => {
+                          setSubjectsModalError(null);
+                          if (allSelected) {
+                            setCheckedSubjects([]);
+                          } else {
+                            setCheckedSubjects([...modalSubjectOptions]);
+                          }
+                        }}
+                        className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-brand-700 focus:ring-brand-700"
+                      />
+                      <span>Centang semua</span>
+                    </label>
+                  );
+                })()}
+              </div>
+
+              <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                {modalSubjectOptions.map((subjectName) => {
+                  const isChecked = checkedSubjects.some(
+                    (s) => s.trim().toLowerCase() === subjectName.toLowerCase()
+                  );
+                  return (
+                    <label
+                      key={subjectName}
+                      className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                        isChecked
+                          ? 'border-brand-300 bg-brand-50/70 text-brand-900'
+                          : 'border-slate-200 bg-[#F8FAFC] text-slate-700 hover:bg-slate-100/70'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleCheckedSubject(subjectName)}
+                        className="h-4 w-4 shrink-0 rounded border-slate-300 text-brand-700 focus:ring-brand-700"
+                      />
+                      <span className="font-medium leading-snug">{subjectName}</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={customSubjectInput}
+                  onChange={(e) => {
+                    setCustomSubjectInput(e.target.value);
+                    setSubjectsModalError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomSubjectOption();
+                    }
+                  }}
+                  placeholder="Tambah mapel lain..."
+                  aria-label="Tambah mata pelajaran lain"
+                  className="flex-1 rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:bg-white focus:ring-2 focus:ring-brand-700/15"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSubjectOption}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah
+                </button>
+              </div>
+
+              {subjectsModalError && (
+                <div className="flex items-center gap-1.5 text-xs text-red-600">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{subjectsModalError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 border-t border-slate-200/80 px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setSubjectsModalClass(null)}
+                className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveClassSubjects}
+                className="rounded-lg bg-brand-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
+              >
+                Simpan Mapel
               </button>
             </div>
           </div>

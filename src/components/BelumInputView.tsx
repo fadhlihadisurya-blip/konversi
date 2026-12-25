@@ -26,7 +26,7 @@ interface BelumInputViewProps {
     value: number | null
   ) => void;
   onOpenClassInGradebook: (cls: ClassRoom) => void;
-  onOpenClassManagement: () => void;
+  onOpenClassManagement?: () => void;
 }
 
 interface MissingField {
@@ -408,13 +408,15 @@ export const BelumInputView: React.FC<BelumInputViewProps> = ({
           <p className="mt-1 max-w-md text-xs text-slate-500">
             Tambahkan kelas dan daftar murid terlebih dahulu melalui menu Manajemen Kelas untuk memantau nilai yang belum diinput.
           </p>
-          <button
-            type="button"
-            onClick={onOpenClassManagement}
-            className="mt-4 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
-          >
-            Buka Manajemen Kelas
-          </button>
+          {onOpenClassManagement && (
+            <button
+              type="button"
+              onClick={onOpenClassManagement}
+              className="mt-4 rounded-lg bg-brand-700 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-brand-800 whitespace-nowrap shrink-0"
+            >
+              Buka Manajemen Kelas
+            </button>
+          )}
         </div>
       ) : groupsWithMissing.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200/80 bg-white px-6 py-14 text-center">

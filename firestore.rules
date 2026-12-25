@@ -71,21 +71,34 @@ service cloud.firestore {
         );
     }
 
-    function isClassGradeUnlocked(workspaceId, classId) {
-      return !exists(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment)
+    function isPeriodAssessmentId(settingId) {
+      return settingId.matches('^assessment_[0-9]{4}_[0-9]{4}_(Ganjil|Genap)$');
+    }
+
+    function isPeriodClassGradeUnlocked(workspaceId, classId, settingId) {
+      return !exists(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId))
         || (
-          'scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data
-          && (
-            !exists(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId))
-            || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLockedByGrade[string(get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data.grade)] != true
-          )
+          'scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId)).data
+          && get(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId)).data.scoresLockedByGrade[string(get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data.grade)] != true
         )
         || (
-          !('scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
+          !('scoresLockedByGrade' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId)).data)
           && (
-            !('scoresLocked' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data)
-            || get(/databases/$(database)/documents/users/$(workspaceId)/settings/assessment).data.scoresLocked != true
+            !('scoresLocked' in get(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId)).data)
+            || get(/databases/$(database)/documents/users/$(workspaceId)/settings/$(settingId)).data.scoresLocked != true
           )
+        );
+    }
+
+    function isClassGradeUnlocked(workspaceId, classId) {
+      return !exists(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId))
+        || (
+          (
+            !('periodKey' in get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data)
+            || get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data.periodKey == '2026_2027_Ganjil'
+          )
+          ? isPeriodClassGradeUnlocked(workspaceId, classId, 'assessment')
+          : isPeriodClassGradeUnlocked(workspaceId, classId, 'assessment_' + get(/databases/$(database)/documents/users/$(workspaceId)/classes/$(classId)).data.periodKey)
         );
     }
 
@@ -123,6 +136,22 @@ service cloud.firestore {
         && decMap['12'] is int && decMap['12'] >= 0 && decMap['12'] <= 2;
     }
 
+    function isValidAcademicYear(val) {
+      return val is string && val.size() == 9 && val.matches('^[0-9]{4}/[0-9]{4}$');
+    }
+
+    function isValidSemester(val) {
+      return val is string && val in ['Ganjil', 'Genap'];
+    }
+
+    function isValidPeriodKey(val) {
+      return val is string && val.size() >= 1 && val.size() <= 64 && val.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAcademicPeriods(val) {
+      return val is list && val.size() >= 1 && val.size() <= 30;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -155,7 +184,7 @@ service cloud.firestore {
           'provisionedBy', 'active', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'username', 'email', 'displayName', 'role', 'subjectRole',
+          'uid', 'username', 'email', 'displayName', 'role', 'memberRole', 'subjectRole',
           'provisionedBy', 'workspaceOwnerId', 'active', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
@@ -172,6 +201,7 @@ service cloud.firestore {
         && data.role is string
         && data.role.size() <= 20
         && data.role in ['superadmin', 'guru']
+        && (!('memberRole' in data) || (data.memberRole is string && data.memberRole in ['guru', 'supervisor']))
         && data.subjectRole is string
         && data.subjectRole.size() >= 1
         && data.subjectRole.size() <= 100
@@ -190,7 +220,7 @@ service cloud.firestore {
           'active', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'uid', 'ownerId', 'username', 'displayName', 'role', 'subjectRole',
+          'uid', 'ownerId', 'username', 'displayName', 'role', 'memberRole', 'subjectRole',
           'active', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
@@ -210,6 +240,7 @@ service cloud.firestore {
         && data.role is string
         && data.role.size() <= 20
         && data.role == 'member'
+        && (!('memberRole' in data) || (data.memberRole is string && data.memberRole in ['guru', 'supervisor']))
         && data.subjectRole is string
         && data.subjectRole.size() >= 1
         && data.subjectRole.size() <= 100
@@ -263,6 +294,7 @@ service cloud.firestore {
           'regressionByGradePutra', 'regressionByGradePutri',
           'roundingMode', 'roundingModeByGrade', 'roundingDecimals', 'roundingDecimalsByGrade',
           'scoresLocked', 'scoresLockedByGrade',
+          'academicYear', 'semester', 'academicPeriodLocked', 'academicPeriods', 'subjectLocked',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string
@@ -293,6 +325,11 @@ service cloud.firestore {
         && (!('roundingDecimalsByGrade' in data) || isValidRoundingDecimalsByGradeMap(data.roundingDecimalsByGrade))
         && (!('scoresLocked' in data) || data.scoresLocked is bool)
         && (!('scoresLockedByGrade' in data) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
+        && (!('academicYear' in data) || isValidAcademicYear(data.academicYear))
+        && (!('semester' in data) || isValidSemester(data.semester))
+        && (!('academicPeriodLocked' in data) || data.academicPeriodLocked is bool)
+        && (!('academicPeriods' in data) || isValidAcademicPeriods(data.academicPeriods))
+        && (!('subjectLocked' in data) || data.subjectLocked is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -304,7 +341,8 @@ service cloud.firestore {
           'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
           'regressionByGradePutra', 'regressionByGradePutri',
           'roundingMode', 'roundingModeByGrade', 'roundingDecimals', 'roundingDecimalsByGrade',
-          'scoresLocked', 'scoresLockedByGrade', 'updatedAt'
+          'scoresLocked', 'scoresLockedByGrade',
+          'academicYear', 'semester', 'academicPeriodLocked', 'academicPeriods', 'subjectLocked', 'updatedAt'
         ])
         && data.ownerId == userId
         && (!('uhCountByGrade' in changed) || isValidUhCountByGradeMap(data.uhCountByGrade))
@@ -323,7 +361,12 @@ service cloud.firestore {
         && (!('roundingDecimals' in changed) || (data.roundingDecimals is int && data.roundingDecimals >= 0 && data.roundingDecimals <= 2))
         && (!('roundingDecimalsByGrade' in changed) || isValidRoundingDecimalsByGradeMap(data.roundingDecimalsByGrade))
         && (!('scoresLocked' in changed) || data.scoresLocked is bool)
-        && (!('scoresLockedByGrade' in changed) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade));
+        && (!('scoresLockedByGrade' in changed) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
+        && (!('academicYear' in changed) || isValidAcademicYear(data.academicYear))
+        && (!('semester' in changed) || isValidSemester(data.semester))
+        && (!('academicPeriodLocked' in changed) || data.academicPeriodLocked is bool)
+        && (!('academicPeriods' in changed) || isValidAcademicPeriods(data.academicPeriods))
+        && (!('subjectLocked' in changed) || data.subjectLocked is bool);
     }
 
     function isValidGradeLockConfig(data, userId) {
@@ -346,9 +389,13 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidClassSubjects(val) {
+      return val is list && val.size() >= 1 && val.size() <= 20;
+    }
+
     function isValidClassRoom(data, userId, classId) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'baseName', 'gender', 'grade', 'subject', 'subjects', 'kkm', 'periodKey', 'createdAt', 'updatedAt'])
         && data.id is string
         && isValidId(data.id)
         && data.id == classId
@@ -365,16 +412,18 @@ service cloud.firestore {
         && data.subject is string
         && data.subject.size() >= 1
         && data.subject.size() <= 100
+        && (!('subjects' in data) || isValidClassSubjects(data.subjects))
         && data.kkm is number
         && data.kkm >= 0
         && data.kkm <= 100
+        && (!('periodKey' in data) || isValidPeriodKey(data.periodKey))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidStudent(data, userId, studentId) {
       return data.keys().hasAll(['id', 'ownerId', 'nis', 'name', 'classId', 'scores', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'nis', 'name', 'classId', 'scores', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'nis', 'name', 'classId', 'periodKey', 'scores', 'createdAt', 'updatedAt'])
         && data.id is string
         && isValidId(data.id)
         && data.id == studentId
@@ -389,6 +438,7 @@ service cloud.firestore {
         && data.name.size() <= 120
         && data.classId is string
         && isValidId(data.classId)
+        && (!('periodKey' in data) || isValidPeriodKey(data.periodKey))
         && data.scores is map
         && data.scores.size() <= 15
         && data.scores.keys().hasOnly([
@@ -556,11 +606,11 @@ service cloud.firestore {
             && incoming().email == existing().email
             && incoming().subjectRole != 'Superadmin'
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'subjectRole', 'active', 'updatedAt'
+              'displayName', 'subjectRole', 'memberRole', 'active', 'updatedAt'
             ])
           )
           ||
-          // Tier 3: Owner can update displayName/email/subjectRole (without escalating role/active/provisionedBy/workspaceOwnerId)
+          // Tier 3: Owner can update displayName/email/subjectRole (without escalating role/memberRole/active/provisionedBy/workspaceOwnerId)
           (
             isOwner(userId)
             && (
@@ -572,6 +622,10 @@ service cloud.firestore {
                 && (
                   ('workspaceOwnerId' in existing() && 'workspaceOwnerId' in incoming() && incoming().workspaceOwnerId == existing().workspaceOwnerId)
                   || (!('workspaceOwnerId' in existing()) && !('workspaceOwnerId' in incoming()))
+                )
+                && (
+                  ('memberRole' in existing() && 'memberRole' in incoming() && incoming().memberRole == existing().memberRole)
+                  || (!('memberRole' in existing()) && !('memberRole' in incoming()))
                 )
                 && (incoming().role == 'superadmin' || incoming().subjectRole != 'Superadmin')
                 && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'subjectRole', 'updatedAt'])
@@ -621,7 +675,6 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/users/$(memberId)).data.workspaceOwnerId == userId;
         allow update: if isValidId(userId)
           && isValidId(memberId)
-          && isWorkspaceOwner(userId)
           && isValidWorkspaceMember(incoming(), userId, memberId)
           && incoming().uid == existing().uid
           && incoming().ownerId == existing().ownerId
@@ -629,9 +682,31 @@ service cloud.firestore {
           && incoming().role == existing().role
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'displayName', 'subjectRole', 'active', 'updatedAt'
-          ]);
+          && (
+            (
+              isWorkspaceOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'subjectRole', 'memberRole', 'active', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isSignedIn()
+              && request.auth.uid == memberId
+              && isActiveAccount(request.auth.uid)
+              && existing().active == true
+              && 'memberRole' in existing()
+              && existing().memberRole == 'supervisor'
+              && incoming().displayName == existing().displayName
+              && 'memberRole' in incoming()
+              && incoming().memberRole == existing().memberRole
+              && incoming().active == existing().active
+              && incoming().subjectRole != 'Superadmin'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'subjectRole', 'updatedAt'
+              ])
+            )
+          );
         allow delete: if isValidId(userId)
           && isValidId(memberId)
           && isWorkspaceOwner(userId);
@@ -640,7 +715,7 @@ service cloud.firestore {
       match /settings/{settingId} {
         allow get: if isWorkspaceMember(userId)
           && isValidId(settingId)
-          && settingId in ['assessment', 'lock']
+          && (settingId in ['assessment', 'lock'] || isPeriodAssessmentId(settingId))
           && exists(/databases/$(database)/documents/users/$(userId));
         allow list: if false;
         allow create: if isValidId(settingId)
@@ -652,6 +727,13 @@ service cloud.firestore {
               && isOwner(userId)
               && isValidAssessmentConfig(incoming(), userId)
               && existsAfter(/databases/$(database)/documents/users/$(userId))
+            )
+            ||
+            (
+              isPeriodAssessmentId(settingId)
+              && isWorkspaceMember(userId)
+              && isValidAssessmentConfig(incoming(), userId)
+              && exists(/databases/$(database)/documents/users/$(userId))
             )
             ||
             (
@@ -668,7 +750,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId))
           && (
             (
-              settingId == 'assessment'
+              (settingId == 'assessment' || isPeriodAssessmentId(settingId))
               && isWorkspaceMember(userId)
               && isValidAssessmentConfigUpdate(incoming(), existing(), userId)
             )
@@ -704,7 +786,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseName', 'gender', 'grade', 'subject', 'kkm', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseName', 'gender', 'grade', 'subject', 'subjects', 'kkm', 'updatedAt']);
         allow delete: if isWorkspaceMember(userId)
           && isValidId(classId)
           && exists(/databases/$(database)/documents/users/$(userId));

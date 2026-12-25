@@ -943,7 +943,11 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             </button>
           </div>
         </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <p className="mt-1 text-sm font-semibold tracking-tight text-brand-700">
+          TP {config.academicYear || '2026/2027'}{' '}
+          {config.semester === 'Genap' ? 'Genap' : 'Ganjil'}
+        </p>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>
             Konversi Tingkat:{' '}
             <strong className="font-semibold text-slate-700">

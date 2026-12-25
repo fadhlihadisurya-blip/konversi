@@ -14,6 +14,7 @@ import {
 import {
   batchCreateStudentDocs,
   batchUpdateStudentsScoresDocs,
+  buildDefaultPeriodConfig,
   createClassDoc,
   createStudentDoc,
   deleteClassAndStudents,
@@ -21,26 +22,37 @@ import {
   ensureUserWorkspaceInitialized,
   isGradeLocked,
   logWorkspaceChange,
+  makePeriodScopedId,
   sanitizeScores,
   saveConfigDoc,
+  seedGenapPeriodFromGanjilDoc,
   setGradeScoresLockedDoc,
   subscribeGradeLockConfig,
   subscribeMemberAccess,
+  subscribePeriodConfig,
   subscribeUserProfile,
   subscribeWorkspace,
   updateClassDoc,
+  updateClassSubjectsDoc,
   updateStudentProfileDoc,
   updateStudentScoresDoc,
 } from './services/firestoreSync';
 import {
+  AcademicPeriodEntry,
+  AcademicSemester,
   ActiveTab,
   AssessmentConfig,
+  buildPeriodKey,
   ChangeLogAction,
   ClassGender,
+  classMatchesSubject,
   ClassRoom,
+  DEFAULT_PERIOD_KEY,
+  DEFAULT_SUBJECT,
   GradeLevel,
   GradeLockConfig,
   HistoryActor,
+  normalizeActiveSubject,
   RegressionBounds,
   RoundingMode,
   Student,
@@ -86,12 +98,152 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('gradebook');
 
-  const [classes, setClasses] = useState<ClassRoom[]>([]);
-  const [students, setStudents] = useState<Student[]>([]);
-  const [config, setConfig] = useState<AssessmentConfig>(INITIAL_CONFIG);
+  const [allClasses, setAllClasses] = useState<ClassRoom[]>([]);
+  const [allStudents, setAllStudents] = useState<Student[]>([]);
+  const [classesLoadedFromCloud, setClassesLoadedFromCloud] = useState(false);
+  const [studentsLoadedFromCloud, setStudentsLoadedFromCloud] = useState(false);
+  const [masterConfig, setMasterConfig] =
+    useState<AssessmentConfig>(INITIAL_CONFIG);
+  const [periodConfig, setPeriodConfig] = useState<AssessmentConfig | null>(
+    null
+  );
   const [lockConfig, setLockConfig] = useState<GradeLockConfig>({
     configured: false,
   });
+  const seededGenapKeysRef = useRef<Set<string>>(new Set());
+
+  const activePeriodKey = useMemo(
+    () => buildPeriodKey(masterConfig.academicYear, masterConfig.semester),
+    [masterConfig.academicYear, masterConfig.semester]
+  );
+
+  const activeSubject = useMemo(
+    () => normalizeActiveSubject(userProfile?.subjectRole),
+    [userProfile?.subjectRole]
+  );
+
+  const config: AssessmentConfig = useMemo(() => {
+    if (activePeriodKey === DEFAULT_PERIOD_KEY) {
+      return masterConfig;
+    }
+    const base = periodConfig ?? buildDefaultPeriodConfig(masterConfig);
+    return {
+      ...base,
+      academicYear: masterConfig.academicYear,
+      semester: masterConfig.semester,
+      academicPeriodLocked: masterConfig.academicPeriodLocked,
+      academicPeriods: masterConfig.academicPeriods,
+      subjectLocked: masterConfig.subjectLocked,
+    };
+  }, [activePeriodKey, masterConfig, periodConfig]);
+
+  const classes = useMemo(
+    () =>
+      allClasses.filter(
+        (c) =>
+          (c.periodKey || DEFAULT_PERIOD_KEY) === activePeriodKey &&
+          classMatchesSubject(c.subject, activeSubject, c.subjects)
+      ),
+    [allClasses, activePeriodKey, activeSubject]
+  );
+
+  const activeClassIdSet = useMemo(
+    () => new Set(classes.map((c) => c.id)),
+    [classes]
+  );
+
+  const prevGanjilData = useMemo(() => {
+    if (masterConfig.semester !== 'Genap') {
+      return null;
+    }
+    const sourcePeriodKey = buildPeriodKey(masterConfig.academicYear, 'Ganjil');
+    const sourceClasses = allClasses.filter(
+      (c) =>
+        (c.periodKey || DEFAULT_PERIOD_KEY) === sourcePeriodKey &&
+        classMatchesSubject(c.subject, activeSubject, c.subjects)
+    );
+    const sourceClassMap = new Map(sourceClasses.map((c) => [c.id, c]));
+    const sourceStudents = allStudents.filter(
+      (s) =>
+        (s.periodKey || DEFAULT_PERIOD_KEY) === sourcePeriodKey &&
+        sourceClassMap.has(s.classId)
+    );
+    const computedRows =
+      sourceClasses.length > 0 && sourceStudents.length > 0
+        ? computeStudentRows(
+            sourceStudents,
+            sourceClasses,
+            sourceStudents,
+            masterConfig
+          )
+        : [];
+    const finalBySourceId = new Map<string, number>();
+    const finalByMappedId = new Map<string, number>();
+    const finalByNisName = new Map<string, number>();
+
+    for (const row of computedRows) {
+      if (
+        typeof row.nilaiAkhir === 'number' &&
+        Number.isFinite(row.nilaiAkhir)
+      ) {
+        const cleanVal = Math.max(
+          0,
+          Math.min(100, Math.round(row.nilaiAkhir * 100) / 100)
+        );
+        finalBySourceId.set(row.student.id, cleanVal);
+        finalByMappedId.set(
+          makePeriodScopedId(row.student.id, activePeriodKey),
+          cleanVal
+        );
+        const nisKey = `${row.grade}::${row.student.nis.trim().toLowerCase()}::${row.student.name.trim().toLowerCase()}`;
+        finalByNisName.set(nisKey, cleanVal);
+      }
+    }
+
+    return {
+      sourceClasses,
+      sourceStudents,
+      finalBySourceId,
+      finalByMappedId,
+      finalByNisName,
+    };
+  }, [allClasses, allStudents, masterConfig, activePeriodKey, activeSubject]);
+
+  const students = useMemo(() => {
+    const activeClassMap = new Map(classes.map((c) => [c.id, c]));
+    const base = allStudents.filter(
+      (s) =>
+        (s.periodKey || DEFAULT_PERIOD_KEY) === activePeriodKey &&
+        activeClassIdSet.has(s.classId)
+    );
+    if (!prevGanjilData) {
+      return base;
+    }
+    return base.map((s) => {
+      const existingPrev = s.scores?.NILAI_SEBELUMNYA;
+      if (existingPrev !== null && existingPrev !== undefined) {
+        return s;
+      }
+      let derivedPrev = prevGanjilData.finalByMappedId.get(s.id);
+      if (derivedPrev === undefined) {
+        const cls = activeClassMap.get(s.classId);
+        if (cls) {
+          const nisKey = `${cls.grade}::${s.nis.trim().toLowerCase()}::${s.name.trim().toLowerCase()}`;
+          derivedPrev = prevGanjilData.finalByNisName.get(nisKey);
+        }
+      }
+      if (derivedPrev === undefined) {
+        return s;
+      }
+      return {
+        ...s,
+        scores: {
+          ...s.scores,
+          NILAI_SEBELUMNYA: derivedPrev,
+        },
+      };
+    });
+  }, [allStudents, classes, activePeriodKey, activeClassIdSet, prevGanjilData]);
 
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
   const [selectedClassIds, setSelectedClassIds] = useState<string[] | null>(
@@ -110,6 +262,7 @@ export default function App() {
   >(new Map());
   const pendingConfigTimerRef = useRef<number | null>(null);
   const pendingConfigPayloadRef = useRef<AssessmentConfig | null>(null);
+  const pendingConfigPeriodKeyRef = useRef<string | null>(null);
   const lastCommittedConfigRef = useRef<AssessmentConfig | null>(null);
   const pendingScoreBeforeRef = useRef<
     Map<string, Record<string, number | null>>
@@ -137,6 +290,8 @@ export default function App() {
   const configRef = useRef<AssessmentConfig>(config);
   const studentsRef = useRef<Student[]>(students);
   const classesRef = useRef<ClassRoom[]>(classes);
+  const activePeriodKeyRef = useRef<string>(activePeriodKey);
+  const prevPeriodKeyRef = useRef<string>(activePeriodKey);
   const userProfileRef = useRef<UserAccountProfile | null>(userProfile);
   const lastEditMetaRef = useRef<{
     type: 'score' | 'config';
@@ -155,6 +310,157 @@ export default function App() {
   useEffect(() => {
     classesRef.current = classes;
   }, [classes]);
+
+  const setActiveConfigState = (nextCfg: AssessmentConfig) => {
+    if (activePeriodKeyRef.current === DEFAULT_PERIOD_KEY) {
+      setMasterConfig(nextCfg);
+    } else {
+      setPeriodConfig(nextCfg);
+    }
+  };
+
+  useEffect(() => {
+    activePeriodKeyRef.current = activePeriodKey;
+    if (prevPeriodKeyRef.current !== activePeriodKey) {
+      const leavingPeriodKey = prevPeriodKeyRef.current;
+      if (pendingConfigTimerRef.current !== null) {
+        window.clearTimeout(pendingConfigTimerRef.current);
+        pendingConfigTimerRef.current = null;
+      }
+      if (pendingConfigPayloadRef.current !== null && currentUser) {
+        const flushCfg = pendingConfigPayloadRef.current;
+        pendingConfigPayloadRef.current = null;
+        const targetUid = workspaceUidRef.current ?? currentUser.uid;
+        void saveConfigDoc(
+          targetUid,
+          flushCfg,
+          lastCommittedConfigRef.current,
+          pendingConfigPeriodKeyRef.current ?? leavingPeriodKey
+        ).catch(reportAsyncError);
+      }
+      pendingConfigPeriodKeyRef.current = null;
+      prevPeriodKeyRef.current = activePeriodKey;
+      setSelectedClassIds(null);
+      setUndoStack([]);
+      setRedoStack([]);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      lastEditMetaRef.current = null;
+      if (activePeriodKey === DEFAULT_PERIOD_KEY) {
+        setPeriodConfig(null);
+        lastCommittedConfigRef.current = cloneConfigSnapshot(masterConfig);
+      } else {
+        setPeriodConfig(null);
+        lastCommittedConfigRef.current = cloneConfigSnapshot(
+          buildDefaultPeriodConfig(masterConfig)
+        );
+      }
+    }
+  }, [activePeriodKey]);
+
+  useEffect(() => {
+    if (
+      !workspaceReady ||
+      !currentUser ||
+      activePeriodKey === DEFAULT_PERIOD_KEY
+    ) {
+      return;
+    }
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    const unsub = subscribePeriodConfig(
+      targetUid,
+      activePeriodKey,
+      (cloudPeriodCfg) => {
+        if (
+          pendingConfigTimerRef.current !== null &&
+          pendingConfigPeriodKeyRef.current === activePeriodKey
+        ) {
+          return;
+        }
+        if (cloudPeriodCfg) {
+          setPeriodConfig(cloudPeriodCfg);
+          lastCommittedConfigRef.current = cloneConfigSnapshot(cloudPeriodCfg);
+        } else {
+          setPeriodConfig(null);
+          lastCommittedConfigRef.current = cloneConfigSnapshot(
+            buildDefaultPeriodConfig(masterConfig)
+          );
+        }
+      }
+    );
+    return () => unsub();
+  }, [workspaceReady, currentUser, activePeriodKey]);
+
+  useEffect(() => {
+    if (
+      !workspaceReady ||
+      !classesLoadedFromCloud ||
+      !studentsLoadedFromCloud ||
+      !currentUser ||
+      config.semester !== 'Genap' ||
+      classes.length > 0 ||
+      !prevGanjilData ||
+      prevGanjilData.sourceClasses.length === 0
+    ) {
+      return;
+    }
+
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    const syncToken = `${targetUid}::${activePeriodKey}::${activeSubject.toLowerCase()}`;
+    if (seededGenapKeysRef.current.has(syncToken)) {
+      return;
+    }
+    seededGenapKeysRef.current.add(syncToken);
+
+    let cancelled = false;
+    seedGenapPeriodFromGanjilDoc(
+      targetUid,
+      prevGanjilData.sourceClasses,
+      prevGanjilData.sourceStudents,
+      prevGanjilData.finalBySourceId,
+      activePeriodKey
+    )
+      .then(({ classes: seededClasses, students: seededStudents }) => {
+        if (cancelled) return;
+        setAllClasses((prev) => {
+          const existing = new Set(prev.map((c) => c.id));
+          const toAdd = seededClasses.filter((c) => !existing.has(c.id));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+        setAllStudents((prev) => {
+          const existing = new Set(prev.map((s) => s.id));
+          const toAdd = seededStudents.filter((s) => !existing.has(s.id));
+          return toAdd.length > 0 ? [...prev, ...toAdd] : prev;
+        });
+      })
+      .catch((error) => {
+        seededGenapKeysRef.current.delete(syncToken);
+        if (!cancelled) {
+          reportAsyncError(error);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    workspaceReady,
+    classesLoadedFromCloud,
+    studentsLoadedFromCloud,
+    currentUser,
+    config.semester,
+    classes.length,
+    prevGanjilData,
+    activePeriodKey,
+    activeSubject,
+  ]);
+
+  const mergeActiveStudentsIntoAll = (nextActiveStudents: Student[]) => {
+    const updatedMap = new Map(nextActiveStudents.map((s) => [s.id, s]));
+    setAllStudents((prev) =>
+      prev.map((s) => updatedMap.get(s.id) ?? s)
+    );
+  };
 
   useEffect(() => {
     userProfileRef.current = userProfile;
@@ -411,11 +717,16 @@ export default function App() {
         workspaceUidRef.current = null;
         setWorkspaceReady(false);
         setUserProfile(null);
-        setClasses([]);
-        setStudents([]);
-        setConfig(INITIAL_CONFIG);
+        setAllClasses([]);
+        setAllStudents([]);
+        setClassesLoadedFromCloud(false);
+        setStudentsLoadedFromCloud(false);
+        seededGenapKeysRef.current.clear();
+        setMasterConfig(INITIAL_CONFIG);
+        setPeriodConfig(null);
         configRef.current = INITIAL_CONFIG;
         lastCommittedConfigRef.current = null;
+        pendingConfigPeriodKeyRef.current = null;
         pendingScoreBeforeRef.current.clear();
         studentsRef.current = [];
         classesRef.current = [];
@@ -437,7 +748,19 @@ export default function App() {
     let unsubscribeMember: (() => void) | null = null;
     let unsubscribeLock: (() => void) | null = null;
 
-    const init = async () => {
+    let retryTimer: number | null = null;
+    const isTransientOfflineError = (err: unknown): boolean => {
+      const msg = (
+        err instanceof Error ? err.message : String(err)
+      ).toLowerCase();
+      return (
+        msg.includes('client is offline') ||
+        msg.includes('could not reach cloud firestore backend') ||
+        msg.includes('unavailable')
+      );
+    };
+
+    const init = async (attempt = 0) => {
       setWorkspaceReady(false);
       setAccountDisabled(false);
       try {
@@ -476,21 +799,34 @@ export default function App() {
               setUserProfile((prev) =>
                 prev ? { ...prev, subjectRole: nextSubject } : prev
               );
+            },
+            (nextMemberRole) => {
+              setUserProfile((prev) =>
+                prev ? { ...prev, memberRole: nextMemberRole } : prev
+              );
             }
           );
         }
 
         unsubscribeWorkspace = subscribeWorkspace(resolvedWorkspaceUid, {
           onConfig: (cloudConfig) => {
-            if (pendingConfigTimerRef.current !== null) return;
-            lastCommittedConfigRef.current = cloneConfigSnapshot(cloudConfig);
-            setConfig(cloudConfig);
+            if (
+              pendingConfigTimerRef.current !== null &&
+              pendingConfigPeriodKeyRef.current === DEFAULT_PERIOD_KEY
+            ) {
+              return;
+            }
+            setMasterConfig(cloudConfig);
+            if (activePeriodKeyRef.current === DEFAULT_PERIOD_KEY) {
+              lastCommittedConfigRef.current = cloneConfigSnapshot(cloudConfig);
+            }
           },
           onClasses: (cloudClasses) => {
-            setClasses(cloudClasses);
+            setAllClasses(cloudClasses);
+            setClassesLoadedFromCloud(true);
           },
           onStudents: (cloudStudents) => {
-            setStudents((prev) => {
+            setAllStudents((prev) => {
               if (pendingStudentTimersRef.current.size === 0) {
                 return cloudStudents;
               }
@@ -501,6 +837,7 @@ export default function App() {
                   : cs
               );
             });
+            setStudentsLoadedFromCloud(true);
           },
         });
         unsubscribeLock = subscribeGradeLockConfig(
@@ -512,9 +849,17 @@ export default function App() {
 
         setWorkspaceReady(true);
       } catch (error) {
-        if (!isCancelled) {
-          reportAsyncError(error);
+        if (isCancelled) return;
+        if (isTransientOfflineError(error) && attempt < 2) {
+          const delayMs = attempt === 0 ? 1500 : 3000;
+          retryTimer = window.setTimeout(() => {
+            if (!isCancelled) {
+              void init(attempt + 1);
+            }
+          }, delayMs);
+          return;
         }
+        reportAsyncError(error);
       }
     };
 
@@ -529,10 +874,15 @@ export default function App() {
       }
       if (pendingConfigPayloadRef.current !== null) {
         const cfg = pendingConfigPayloadRef.current;
+        const pKey = pendingConfigPeriodKeyRef.current ?? activePeriodKeyRef.current;
         pendingConfigPayloadRef.current = null;
-        void saveConfigDoc(targetUid, cfg, lastCommittedConfigRef.current).catch(
-          reportAsyncError
-        );
+        pendingConfigPeriodKeyRef.current = null;
+        void saveConfigDoc(
+          targetUid,
+          cfg,
+          lastCommittedConfigRef.current,
+          pKey
+        ).catch(reportAsyncError);
       }
       if (pendingStudentTimersRef.current.size > 0) {
         for (const timer of pendingStudentTimersRef.current.values()) {
@@ -562,6 +912,10 @@ export default function App() {
 
     return () => {
       isCancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       window.removeEventListener('pagehide', flushPendingWrites);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       flushPendingWrites();
@@ -591,6 +945,16 @@ export default function App() {
       setSelectedClassIds(filtered);
     }
   }, [classes, selectedGrade, selectedClassIds]);
+
+  // Redirect Guru collaborators away from Manajemen Kelas
+  useEffect(() => {
+    const isGuruCollab =
+      Boolean(userProfile?.workspaceOwnerId) &&
+      userProfile?.memberRole !== 'supervisor';
+    if (isGuruCollab && activeTab === 'classes') {
+      setActiveTab('gradebook');
+    }
+  }, [userProfile?.workspaceOwnerId, userProfile?.memberRole, activeTab]);
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -659,8 +1023,15 @@ export default function App() {
         }
         if (pendingConfigPayloadRef.current !== null) {
           const cfg = pendingConfigPayloadRef.current;
+          const pKey = pendingConfigPeriodKeyRef.current ?? activePeriodKeyRef.current;
           pendingConfigPayloadRef.current = null;
-          await saveConfigDoc(targetUid, cfg, lastCommittedConfigRef.current);
+          pendingConfigPeriodKeyRef.current = null;
+          await saveConfigDoc(
+            targetUid,
+            cfg,
+            lastCommittedConfigRef.current,
+            pKey
+          );
         }
         for (const timer of pendingStudentTimersRef.current.values()) {
           window.clearTimeout(timer);
@@ -813,18 +1184,21 @@ export default function App() {
     skipHistoryLog = false
   ) => {
     configRef.current = targetConfig;
-    setConfig(targetConfig);
+    setActiveConfigState(targetConfig);
     if (!currentUser) return;
     const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    const targetPeriodKey = activePeriodKeyRef.current;
     if (pendingConfigTimerRef.current !== null) {
       window.clearTimeout(pendingConfigTimerRef.current);
       pendingConfigTimerRef.current = null;
     }
 
-    const commitSave = (cfg: AssessmentConfig) => {
+    const commitSave = (cfg: AssessmentConfig, pKey: string) => {
       const prevCommitted = lastCommittedConfigRef.current;
       lastCommittedConfigRef.current = cloneConfigSnapshot(cfg);
-      saveConfigDoc(targetUid, cfg, prevCommitted).catch(reportAsyncError);
+      saveConfigDoc(targetUid, cfg, prevCommitted, pKey).catch(
+        reportAsyncError
+      );
       if (!skipHistoryLog && prevCommitted) {
         const diff = describeConfigDiff(prevCommitted, cfg);
         if (diff) {
@@ -835,14 +1209,18 @@ export default function App() {
 
     if (immediate) {
       pendingConfigPayloadRef.current = null;
-      commitSave(targetConfig);
+      pendingConfigPeriodKeyRef.current = null;
+      commitSave(targetConfig, targetPeriodKey);
       return;
     }
     pendingConfigPayloadRef.current = targetConfig;
+    pendingConfigPeriodKeyRef.current = targetPeriodKey;
     pendingConfigTimerRef.current = window.setTimeout(() => {
       pendingConfigTimerRef.current = null;
       pendingConfigPayloadRef.current = null;
-      commitSave(targetConfig);
+      const pKey = pendingConfigPeriodKeyRef.current ?? targetPeriodKey;
+      pendingConfigPeriodKeyRef.current = null;
+      commitSave(targetConfig, pKey);
     }, 450);
   };
 
@@ -914,7 +1292,7 @@ export default function App() {
       });
 
       studentsRef.current = nextStudents;
-      setStudents(nextStudents);
+      mergeActiveStudentsIntoAll(nextStudents);
 
       if (currentUser && firestoreUpdates.length > 0) {
         const targetUid = workspaceUidRef.current ?? currentUser.uid;
@@ -1075,14 +1453,15 @@ export default function App() {
     }
 
     const nextMap = buildNextLockedMap(grade, true);
-    await setGradeScoresLockedDoc(targetUid, nextMap);
+    const targetPeriodKey = activePeriodKeyRef.current;
+    await setGradeScoresLockedDoc(targetUid, nextMap, targetPeriodKey);
     const nextCfg: AssessmentConfig = {
       ...configRef.current,
       scoresLocked: false,
       scoresLockedByGrade: nextMap,
     };
     configRef.current = nextCfg;
-    setConfig(nextCfg);
+    setActiveConfigState(nextCfg);
     recordHistory(
       'scores_lock',
       `Perubahan Nilai · Kelas ${grade}`,
@@ -1115,14 +1494,15 @@ export default function App() {
     }
     const targetUid = workspaceUidRef.current ?? currentUser.uid;
     const nextMap = buildNextLockedMap(grade, false);
-    await setGradeScoresLockedDoc(targetUid, nextMap);
+    const targetPeriodKey = activePeriodKeyRef.current;
+    await setGradeScoresLockedDoc(targetUid, nextMap, targetPeriodKey);
     const nextCfg: AssessmentConfig = {
       ...configRef.current,
       scoresLocked: false,
       scoresLockedByGrade: nextMap,
     };
     configRef.current = nextCfg;
-    setConfig(nextCfg);
+    setActiveConfigState(nextCfg);
     recordHistory(
       'scores_unlock',
       `Perubahan Nilai · Kelas ${grade}`,
@@ -1161,7 +1541,7 @@ export default function App() {
       s.id === studentId ? { ...s, scores: nextScores } : s
     );
     studentsRef.current = nextStudents;
-    setStudents(nextStudents);
+    mergeActiveStudentsIntoAll(nextStudents);
 
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
@@ -1263,7 +1643,7 @@ export default function App() {
 
     pushHistoryEntry({ studentScoreChanges: scoreChanges });
     studentsRef.current = nextStudents;
-    setStudents(nextStudents);
+    mergeActiveStudentsIntoAll(nextStudents);
 
     if (currentUser && firestoreUpdates.length > 0) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
@@ -1402,7 +1782,7 @@ export default function App() {
     });
 
     studentsRef.current = nextStudents;
-    setStudents(nextStudents);
+    mergeActiveStudentsIntoAll(nextStudents);
 
     if (currentUser && firestoreStudentUpdates.length > 0) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
@@ -1467,13 +1847,14 @@ export default function App() {
         nis: data.nis,
         name: data.name,
         classId: data.classId,
+        periodKey: prevStudent?.periodKey ?? activePeriodKeyRef.current,
         scores: effectiveScores,
       };
       const nextStudents = studentsRef.current.map((s) =>
         s.id === data.id ? updatedStudent : s
       );
       studentsRef.current = nextStudents;
-      setStudents(nextStudents);
+      mergeActiveStudentsIntoAll(nextStudents);
       if (currentUser) {
         const targetUid = workspaceUidRef.current ?? currentUser.uid;
         updateStudentProfileDoc(targetUid, updatedStudent).catch(
@@ -1496,9 +1877,10 @@ export default function App() {
       nis: data.nis,
       name: data.name,
       classId: data.classId,
+      periodKey: activePeriodKeyRef.current,
       scores: cleanScores,
     };
-    setStudents((prev) => [...prev, newStudent]);
+    setAllStudents((prev) => [...prev, newStudent]);
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
       createStudentDoc(targetUid, newStudent).catch(reportAsyncError);
@@ -1522,7 +1904,7 @@ export default function App() {
     pendingStudentPayloadsRef.current.delete(studentId);
     pendingScoreBeforeRef.current.delete(studentId);
     const removedStudent = studentsRef.current.find((s) => s.id === studentId);
-    setStudents((prev) => prev.filter((s) => s.id !== studentId));
+    setAllStudents((prev) => prev.filter((s) => s.id !== studentId));
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
       deleteStudentDoc(targetUid, studentId).catch(reportAsyncError);
@@ -1547,17 +1929,20 @@ export default function App() {
     subject: string;
     kkm: number;
   }) => {
+    const primarySubject = data.subject?.trim() || activeSubject;
     const newClass: ClassRoom = {
       id: `cls-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: data.name,
       ...(data.baseName ? { baseName: data.baseName } : {}),
       ...(data.gender ? { gender: data.gender } : {}),
       grade: data.grade,
-      subject: data.subject,
+      subject: primarySubject,
+      subjects: [primarySubject],
       kkm: data.kkm,
+      periodKey: activePeriodKeyRef.current,
       createdAt: new Date().toISOString(),
     };
-    setClasses((prev) => [...prev, newClass]);
+    setAllClasses((prev) => [...prev, newClass]);
     setSelectedGrade(data.grade);
     setSelectedClassIds([newClass.id]);
     if (currentUser) {
@@ -1582,7 +1967,7 @@ export default function App() {
       kkm: number;
     }
   ) => {
-    setClasses((prev) =>
+    setAllClasses((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...data } : c))
     );
     if (currentUser) {
@@ -1593,6 +1978,37 @@ export default function App() {
         data.name,
         `Informasi kelas diperbarui (${data.subject}, KKM ${data.kkm})`
       );
+    }
+  };
+
+  const handleUpdateClassSubjects = (id: string, subjects: string[]) => {
+    const cleanSubjects = Array.from(
+      new Set(subjects.map((s) => s.trim()).filter(Boolean))
+    );
+    if (cleanSubjects.length === 0) return;
+    const targetClass = allClasses.find((c) => c.id === id);
+    setAllClasses((prev) =>
+      prev.map((c) =>
+        c.id === id
+          ? { ...c, subject: cleanSubjects[0], subjects: cleanSubjects }
+          : c
+      )
+    );
+    if (currentUser) {
+      const targetUid = workspaceUidRef.current ?? currentUser.uid;
+      updateClassSubjectsDoc(
+        targetUid,
+        id,
+        cleanSubjects,
+        targetClass?.subject
+      ).catch(reportAsyncError);
+      if (targetClass) {
+        recordHistory(
+          'class_update',
+          targetClass.name,
+          `Mata pelajaran kelas diperbarui: ${cleanSubjects.join(', ')}`
+        );
+      }
     }
   };
 
@@ -1611,8 +2027,8 @@ export default function App() {
       pendingStudentPayloadsRef.current.delete(sid);
       pendingScoreBeforeRef.current.delete(sid);
     }
-    setClasses((prev) => prev.filter((c) => c.id !== id));
-    setStudents((prev) => prev.filter((s) => s.classId !== id));
+    setAllClasses((prev) => prev.filter((c) => c.id !== id));
+    setAllStudents((prev) => prev.filter((s) => s.classId !== id));
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
       deleteClassAndStudents(targetUid, id, studentIdsInClass).catch(
@@ -1640,6 +2056,7 @@ export default function App() {
           nis: item.nis.trim(),
           name: item.name.trim(),
           classId,
+          periodKey: activePeriodKeyRef.current,
           scores: {},
         };
         working.push(created);
@@ -1647,7 +2064,7 @@ export default function App() {
       }
     }
     if (addedStudents.length === 0) return;
-    setStudents(working);
+    setAllStudents((prev) => [...prev, ...addedStudents]);
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
       batchCreateStudentDocs(targetUid, addedStudents).catch(
@@ -1822,11 +2239,17 @@ export default function App() {
   const isSuperAdmin =
     userProfile?.role === 'superadmin' ||
     currentUser.email?.toLowerCase() === SUPERADMIN_EMAIL;
+  const isCollaborator = Boolean(userProfile?.workspaceOwnerId);
+  const isSupervisorCollaborator =
+    isCollaborator && userProfile?.memberRole === 'supervisor';
+  const isGuruCollaborator = isCollaborator && !isSupervisorCollaborator;
 
   const navItems: { id: ActiveTab; label: string }[] = [
     { id: 'gradebook', label: 'Buku Nilai' },
     { id: 'regression', label: 'Formula' },
-    { id: 'classes', label: 'Manajemen Kelas' },
+    ...(!isGuruCollaborator
+      ? [{ id: 'classes' as ActiveTab, label: 'Manajemen Kelas' }]
+      : []),
     { id: 'missing', label: 'Belum Input' },
     { id: 'history', label: 'History' },
     { id: 'settings', label: 'Setting' },
@@ -1849,11 +2272,11 @@ export default function App() {
     ? hasCustomSubject
       ? `Superadmin · ${userProfile?.subjectRole}`
       : 'Superadmin'
-    : `Guru ${userProfile?.subjectRole ?? 'Matematika'}`;
+    : isSupervisorCollaborator
+    ? `Supervisor ${userProfile?.subjectRole ?? DEFAULT_SUBJECT}`
+    : `Guru ${userProfile?.subjectRole ?? DEFAULT_SUBJECT}`;
 
-  const teacherDefaultSubject = hasCustomSubject
-    ? userProfile!.subjectRole
-    : 'Mata Pelajaran Umum';
+  const teacherDefaultSubject = activeSubject;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F4F6F9] text-slate-900">
@@ -1985,12 +2408,13 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'classes' && (
+        {activeTab === 'classes' && !isGuruCollaborator && (
           <ClassManagementView
             classes={classes}
             students={students}
             onCreateClass={handleCreateClass}
             onUpdateClass={handleUpdateClass}
+            onUpdateClassSubjects={handleUpdateClassSubjects}
             onDeleteClass={handleDeleteClass}
             onBulkAddStudentsClick={(cls) => setBulkPasteClass(cls)}
             onEditStudentClick={openEditStudentModal}
@@ -2010,7 +2434,9 @@ export default function App() {
               setSelectedClassIds([cls.id]);
               setActiveTab('gradebook');
             }}
-            onOpenClassManagement={() => setActiveTab('classes')}
+            onOpenClassManagement={
+              isGuruCollaborator ? undefined : () => setActiveTab('classes')
+            }
           />
         )}
 
@@ -2027,9 +2453,66 @@ export default function App() {
             userProfile={userProfile}
             classes={classes}
             onProfileUpdated={(patch) => {
+              if (
+                patch.subjectRole &&
+                patch.subjectRole !== userProfile?.subjectRole
+              ) {
+                setSelectedClassIds(null);
+              }
               setUserProfile((prev) => (prev ? { ...prev, ...patch } : prev));
             }}
             lockPasswordConfigured={lockConfig.configured}
+            workspaceUid={workspaceUidRef.current ?? currentUser.uid}
+            subjectLocked={Boolean(masterConfig.subjectLocked)}
+            onSubjectLockUpdated={(locked: boolean) => {
+              setMasterConfig((prev) => ({
+                ...prev,
+                subjectLocked: locked,
+              }));
+              if (
+                activePeriodKeyRef.current === DEFAULT_PERIOD_KEY &&
+                lastCommittedConfigRef.current
+              ) {
+                lastCommittedConfigRef.current = {
+                  ...lastCommittedConfigRef.current,
+                  subjectLocked: locked,
+                };
+              }
+            }}
+            academicYear={config.academicYear}
+            semester={config.semester}
+            academicPeriodLocked={config.academicPeriodLocked}
+            academicPeriods={config.academicPeriods}
+            onAcademicPeriodUpdated={(period: {
+              academicYear: string;
+              semester: AcademicSemester;
+              academicPeriodLocked: boolean;
+              academicPeriods?: AcademicPeriodEntry[];
+            }) => {
+              setMasterConfig((prev) => ({
+                ...prev,
+                academicYear: period.academicYear,
+                semester: period.semester,
+                academicPeriodLocked: period.academicPeriodLocked,
+                ...(period.academicPeriods
+                  ? { academicPeriods: period.academicPeriods }
+                  : {}),
+              }));
+              if (
+                activePeriodKeyRef.current === DEFAULT_PERIOD_KEY &&
+                lastCommittedConfigRef.current
+              ) {
+                lastCommittedConfigRef.current = {
+                  ...lastCommittedConfigRef.current,
+                  academicYear: period.academicYear,
+                  semester: period.semester,
+                  academicPeriodLocked: period.academicPeriodLocked,
+                  ...(period.academicPeriods
+                    ? { academicPeriods: period.academicPeriods }
+                    : {}),
+                };
+              }
+            }}
           />
         )}
 
