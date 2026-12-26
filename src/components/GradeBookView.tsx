@@ -80,6 +80,7 @@ interface GradeBookViewProps {
   onLockScores?: () => Promise<void>;
   onUnlockScores?: (password: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenSettingsClick?: () => void;
+  activeSubject?: string;
 }
 
 export const GradeBookView: React.FC<GradeBookViewProps> = ({
@@ -107,6 +108,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   onLockScores,
   onUnlockScores,
   onOpenSettingsClick,
+  activeSubject = '',
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterNeedsFix, setFilterNeedsFix] = useState(false);
@@ -879,7 +881,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
       <div className="border-b border-slate-200/80 pb-5">
         <div className="flex items-center gap-3">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            BUKU NILAI
+            {activeSubject.trim() ? `BUKU NILAI ${activeSubject.trim()}` : 'BUKU NILAI'}
           </h1>
           <div className="flex items-center gap-1" role="group" aria-label="Riwayat dan kunci nilai">
             <button
@@ -944,12 +946,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
           </div>
         </div>
         <p className="mt-1 text-sm font-semibold tracking-tight text-brand-700">
-          TP {config.academicYear || '2026/2027'}{' '}
+          TA {config.academicYear || '2026/2027'}{' '}
           {config.semester === 'Genap' ? 'Genap' : 'Ganjil'}
         </p>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
           <span>
-            Konversi Tingkat:{' '}
+            Grade:{' '}
             <strong className="font-semibold text-slate-700">
               Kelas {selectedGrade}
             </strong>
@@ -959,14 +961,14 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             {isAllClassesSelected
               ? `Semua Kelas ${selectedGrade} (${gradeClasses.length} rombel)`
               : selectedClasses.length === 1
-              ? `${selectedClasses[0].name} (${selectedClasses[0].subject})`
+              ? selectedClasses[0].name
               : selectedClasses.length > 1
               ? `${selectedClasses.map((c) => c.name).join(', ')} (${selectedClasses.length} rombel)`
               : 'Belum ada rombel dipilih'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">
-            {filteredRows.length} Murid ditampilkan ({gradeStudents.length} total di Grade {selectedGrade})
+            {filteredRows.length}/{gradeStudents.length} Murid ditampilkan
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono text-slate-600">

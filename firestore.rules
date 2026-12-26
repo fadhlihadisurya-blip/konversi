@@ -389,6 +389,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSchoolBranding(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'schoolName', 'schoolMotto', 'schoolLogo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'schoolName', 'schoolMotto', 'schoolLogo', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.schoolName is string
+        && data.schoolName.size() <= 100
+        && data.schoolMotto is string
+        && data.schoolMotto.size() <= 160
+        && data.schoolLogo is string
+        && data.schoolLogo.size() <= 200000
+        && (
+          data.schoolLogo == ''
+          || data.schoolLogo.matches('^data:image/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$')
+          || data.schoolLogo.matches('^https://[^\\s]+$')
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidClassSubjects(val) {
       return val is list && val.size() >= 1 && val.size() <= 20;
     }
@@ -715,7 +740,7 @@ service cloud.firestore {
       match /settings/{settingId} {
         allow get: if isWorkspaceMember(userId)
           && isValidId(settingId)
-          && (settingId in ['assessment', 'lock'] || isPeriodAssessmentId(settingId))
+          && (settingId in ['assessment', 'lock', 'branding'] || isPeriodAssessmentId(settingId))
           && exists(/databases/$(database)/documents/users/$(userId));
         allow list: if false;
         allow create: if isValidId(settingId)
@@ -742,6 +767,13 @@ service cloud.firestore {
               && isValidGradeLockConfig(incoming(), userId)
               && exists(/databases/$(database)/documents/users/$(userId))
             )
+            ||
+            (
+              settingId == 'branding'
+              && isWorkspaceOwner(userId)
+              && isValidSchoolBranding(incoming(), userId)
+              && exists(/databases/$(database)/documents/users/$(userId))
+            )
           );
         allow update: if isValidId(settingId)
           && incoming().ownerId == existing().ownerId
@@ -761,6 +793,15 @@ service cloud.firestore {
               && isValidGradeLockConfig(incoming(), userId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'lockPasswordHash', 'lockPasswordSalt', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              settingId == 'branding'
+              && isWorkspaceOwner(userId)
+              && isValidSchoolBranding(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'schoolName', 'schoolMotto', 'schoolLogo', 'updatedAt'
               ])
             )
           );

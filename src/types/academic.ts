@@ -97,6 +97,12 @@ export interface GradeLockConfig {
   lockPasswordSalt?: string;
 }
 
+export interface SchoolBranding {
+  schoolName: string;
+  schoolMotto: string;
+  schoolLogo: string;
+}
+
 export interface AssessmentColumn {
   key: string;
   label: string;

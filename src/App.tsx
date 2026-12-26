@@ -5,7 +5,7 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { Eye, EyeOff, LogIn, LogOut } from 'lucide-react';
+import { Eye, EyeOff, LogIn, LogOut, School } from 'lucide-react';
 import {
   auth,
   resolveLoginIdentifierToEmail,
@@ -30,6 +30,7 @@ import {
   subscribeGradeLockConfig,
   subscribeMemberAccess,
   subscribePeriodConfig,
+  subscribeSchoolBranding,
   subscribeUserProfile,
   subscribeWorkspace,
   updateClassDoc,
@@ -55,6 +56,7 @@ import {
   normalizeActiveSubject,
   RegressionBounds,
   RoundingMode,
+  SchoolBranding,
   Student,
   UserAccountProfile,
 } from './types/academic';
@@ -109,6 +111,11 @@ export default function App() {
   );
   const [lockConfig, setLockConfig] = useState<GradeLockConfig>({
     configured: false,
+  });
+  const [schoolBranding, setSchoolBranding] = useState<SchoolBranding>({
+    schoolName: '',
+    schoolMotto: '',
+    schoolLogo: '',
   });
   const seededGenapKeysRef = useRef<Set<string>>(new Set());
 
@@ -724,6 +731,7 @@ export default function App() {
         seededGenapKeysRef.current.clear();
         setMasterConfig(INITIAL_CONFIG);
         setPeriodConfig(null);
+        setSchoolBranding({ schoolName: '', schoolMotto: '', schoolLogo: '' });
         configRef.current = INITIAL_CONFIG;
         lastCommittedConfigRef.current = null;
         pendingConfigPeriodKeyRef.current = null;
@@ -747,6 +755,7 @@ export default function App() {
     let unsubscribeProfile: (() => void) | null = null;
     let unsubscribeMember: (() => void) | null = null;
     let unsubscribeLock: (() => void) | null = null;
+    let unsubscribeBranding: (() => void) | null = null;
 
     let retryTimer: number | null = null;
     const isTransientOfflineError = (err: unknown): boolean => {
@@ -846,6 +855,12 @@ export default function App() {
             setLockConfig(nextLockCfg);
           }
         );
+        unsubscribeBranding = subscribeSchoolBranding(
+          resolvedWorkspaceUid,
+          (nextBranding) => {
+            setSchoolBranding(nextBranding);
+          }
+        );
 
         setWorkspaceReady(true);
       } catch (error) {
@@ -927,6 +942,9 @@ export default function App() {
       }
       if (unsubscribeLock) {
         unsubscribeLock();
+      }
+      if (unsubscribeBranding) {
+        unsubscribeBranding();
       }
       if (unsubscribeWorkspace) {
         unsubscribeWorkspace();
@@ -2289,9 +2307,39 @@ export default function App() {
               e.preventDefault();
               setActiveTab('gradebook');
             }}
-            className="font-display text-[17px] font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 transition-colors hover:text-brand-700"
+            className="flex items-center gap-2.5 shrink-0 transition-opacity hover:opacity-85"
           >
-            Skala Akademik
+            {schoolBranding.schoolLogo ||
+            schoolBranding.schoolName ||
+            schoolBranding.schoolMotto ? (
+              <>
+                {schoolBranding.schoolLogo ? (
+                  <img
+                    src={schoolBranding.schoolLogo}
+                    alt={schoolBranding.schoolName || 'Logo sekolah'}
+                    className="h-9 w-9 shrink-0 rounded-lg object-contain"
+                  />
+                ) : (
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-700">
+                    <School className="h-4 w-4" />
+                  </span>
+                )}
+                <div className="min-w-0 leading-tight">
+                  <div className="max-w-[200px] truncate font-display text-[15px] font-bold tracking-tight text-slate-900 sm:max-w-[240px]">
+                    {schoolBranding.schoolName || 'Skala Akademik'}
+                  </div>
+                  {schoolBranding.schoolMotto && (
+                    <div className="max-w-[200px] truncate text-[11px] font-normal text-slate-500 sm:max-w-[240px]">
+                      {schoolBranding.schoolMotto}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <span className="font-display text-[17px] font-bold tracking-tight text-slate-900 whitespace-nowrap">
+                Skala Akademik
+              </span>
+            )}
           </a>
 
           <nav
@@ -2394,6 +2442,7 @@ export default function App() {
             onLockScores={() => handleLockScores(selectedGrade)}
             onUnlockScores={(pw) => handleUnlockScores(selectedGrade, pw)}
             onOpenSettingsClick={() => setActiveTab('settings')}
+            activeSubject={activeSubject}
           />
         )}
 
@@ -2513,6 +2562,8 @@ export default function App() {
                 };
               }
             }}
+            schoolBranding={schoolBranding}
+            onSchoolBrandingUpdated={setSchoolBranding}
           />
         )}
 
@@ -2522,9 +2573,8 @@ export default function App() {
       </main>
 
       <footer className="mt-10 border-t border-slate-200/80 bg-white">
-        <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-6 py-4 text-xs text-slate-400 sm:flex-row sm:items-center">
-          <span>Skala Akademik · Sistem Konversi Nilai Guru</span>
-          <span>Konversi terpisah per tingkat (Kelas 10, 11, 12)</span>
+        <div className="mx-auto flex max-w-[1440px] items-center justify-center px-6 py-4 text-center text-xs text-slate-400">
+          <span>copyright © FHS Manajemen Nilai V.5.17 2026</span>
         </div>
       </footer>
 

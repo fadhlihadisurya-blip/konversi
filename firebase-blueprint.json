@@ -632,6 +632,53 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SchoolBranding": {
+      "title": "SchoolBranding",
+      "description": "Customizable school logo, name, and motto stored at settings/branding (owner write-only, readable by workspace members).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Workspace owner Firebase Auth UID."
+        },
+        "schoolName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Display name of the school shown in the top bar."
+        },
+        "schoolMotto": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "School motto displayed below the school name in the top bar."
+        },
+        "schoolLogo": {
+          "type": "string",
+          "maxLength": 200000,
+          "description": "Empty string, safe PNG/JPEG/WebP base64 data URL, or https:// image URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when branding was first configured."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when branding was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "schoolName",
+        "schoolMotto",
+        "schoolLogo",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -649,7 +696,7 @@
     },
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AssessmentConfig" },
-      "description": "Teacher assessment configuration ('assessment') and salted grade lock password hash ('lock')."
+      "description": "Teacher assessment configuration ('assessment' and period docs), salted grade lock password hash ('lock'), and school branding ('branding')."
     },
     "/users/{userId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/ClassRoom" },

@@ -59,6 +59,7 @@ import {
   RegressionBounds,
   RegressionGenderScope,
   RoundingMode,
+  SchoolBranding,
   Student,
   TeacherSubjectRole,
   UserAccountProfile,
@@ -2938,3 +2939,101 @@ export async function saveGradeLockPassword(
     );
   }
 }
+
+export function sanitizeSchoolLogo(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200000) return '';
+  if (
+    /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed) ||
+    /^https:\/\/[^\s]+$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+export function subscribeSchoolBranding(
+  workspaceUid: string,
+  onBranding: (branding: SchoolBranding) => void
+): Unsubscribe {
+  const path = `users/${workspaceUid}/settings/branding`;
+  return onSnapshot(
+    doc(db, 'users', workspaceUid, 'settings', 'branding'),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onBranding({ schoolName: '', schoolMotto: '', schoolLogo: '' });
+        return;
+      }
+      const data = snapshot.data();
+      onBranding({
+        schoolName:
+          typeof data.schoolName === 'string'
+            ? data.schoolName.trim().slice(0, 100)
+            : '',
+        schoolMotto:
+          typeof data.schoolMotto === 'string'
+            ? data.schoolMotto.trim().slice(0, 160)
+            : '',
+        schoolLogo: sanitizeSchoolLogo(data.schoolLogo),
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function saveSchoolBrandingDoc(
+  ownerUid: string,
+  input: SchoolBranding
+): Promise<SchoolBranding> {
+  const path = `users/${ownerUid}/settings/branding`;
+  const brandingRef = doc(db, 'users', ownerUid, 'settings', 'branding');
+  const cleanName = input.schoolName.trim().slice(0, 100);
+  const cleanMotto = input.schoolMotto.trim().slice(0, 160);
+  const rawLogo = input.schoolLogo.trim();
+  const cleanLogo = rawLogo ? sanitizeSchoolLogo(rawLogo) : '';
+
+  if (rawLogo && !cleanLogo) {
+    throw new Error(
+      'Format logo tidak valid. Gunakan file PNG, JPG, atau WebP (maks. 200 KB setelah dikompres) atau URL https://.'
+    );
+  }
+
+  let activeOp: OperationType = OperationType.GET;
+  try {
+    await runTransaction(db, async (tx) => {
+      activeOp = OperationType.GET;
+      const existingSnap = await tx.get(brandingRef);
+      if (existingSnap.exists()) {
+        activeOp = OperationType.UPDATE;
+        tx.update(brandingRef, {
+          schoolName: cleanName,
+          schoolMotto: cleanMotto,
+          schoolLogo: cleanLogo,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        activeOp = OperationType.CREATE;
+        tx.set(brandingRef, {
+          ownerId: ownerUid,
+          schoolName: cleanName,
+          schoolMotto: cleanMotto,
+          schoolLogo: cleanLogo,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, activeOp, path);
+  }
+
+  return {
+    schoolName: cleanName,
+    schoolMotto: cleanMotto,
+    schoolLogo: cleanLogo,
+  };
+}
+

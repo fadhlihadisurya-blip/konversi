@@ -12,10 +12,13 @@ import {
   LockOpen,
   Pencil,
   Plus,
+  School,
   Trash2,
+  Upload,
   UserCog,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { isUsernameSyntheticEmail } from '../firebase';
 import {
@@ -25,6 +28,7 @@ import {
   sanitizeUsername,
   saveAcademicPeriodDoc,
   saveGradeLockPassword,
+  saveSchoolBrandingDoc,
   saveSubjectLockDoc,
   subscribeWorkspaceMembers,
   updateOwnProfileName,
@@ -39,6 +43,7 @@ import {
   DEFAULT_ACADEMIC_SEMESTER,
   DEFAULT_ACADEMIC_YEAR,
   DEFAULT_SUBJECT,
+  SchoolBranding,
   TEACHER_SUBJECT_ROLES,
   UserAccountProfile,
   WorkspaceMember,
@@ -64,9 +69,74 @@ interface SettingsViewProps {
     academicPeriodLocked: boolean;
     academicPeriods?: AcademicPeriodEntry[];
   }) => void;
+  schoolBranding?: SchoolBranding;
+  onSchoolBrandingUpdated?: (branding: SchoolBranding) => void;
 }
 
 const CUSTOM_SUBJECT_VALUE = '__CUSTOM__';
+
+const ALLOWED_LOGO_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+
+async function resizeSchoolLogoToDataUrl(file: File): Promise<string> {
+  if (!ALLOWED_LOGO_MIME_TYPES.has(file.type)) {
+    throw new Error('Pilih gambar berformat PNG, JPG, atau WebP.');
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('Ukuran file logo maksimal 2 MB.');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Gagal membaca file gambar.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('File gambar tidak dapat diproses.'));
+    el.src = rawDataUrl;
+  });
+
+  const maxDim = 160;
+  const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+  const width = Math.max(1, Math.round((img.width || maxDim) * scale));
+  const height = Math.max(1, Math.round((img.height || maxDim) * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser tidak mendukung pemrosesan gambar.');
+  }
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let dataUrl = canvas.toDataURL('image/png');
+  if (dataUrl.length > 190000) {
+    dataUrl = canvas.toDataURL('image/webp', 0.85);
+  }
+  if (dataUrl.length > 190000) {
+    dataUrl = canvas.toDataURL('image/webp', 0.65);
+  }
+  if (dataUrl.length > 200000) {
+    throw new Error(
+      'Logo terlalu besar setelah dikompres. Gunakan gambar yang lebih sederhana.'
+    );
+  }
+  return dataUrl;
+}
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUser,
@@ -81,6 +151,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   academicPeriodLocked: propPeriodLocked,
   academicPeriods: propAcademicPeriods,
   onAcademicPeriodUpdated,
+  schoolBranding,
+  onSchoolBrandingUpdated,
 }) => {
   const currentDisplayName =
     userProfile?.displayName || currentUser.displayName || '';
@@ -183,6 +255,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [lockPwSaving, setLockPwSaving] = useState(false);
   const [lockPwError, setLockPwError] = useState<string | null>(null);
   const [lockPwSuccess, setLockPwSuccess] = useState<string | null>(null);
+
+  const [schoolName, setSchoolName] = useState(
+    schoolBranding?.schoolName ?? ''
+  );
+  const [schoolMotto, setSchoolMotto] = useState(
+    schoolBranding?.schoolMotto ?? ''
+  );
+  const [schoolLogo, setSchoolLogo] = useState(
+    schoolBranding?.schoolLogo ?? ''
+  );
+  const [brandingSaving, setBrandingSaving] = useState(false);
+  const [brandingError, setBrandingError] = useState<string | null>(null);
+  const [brandingSuccess, setBrandingSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSchoolName(schoolBranding?.schoolName ?? '');
+    setSchoolMotto(schoolBranding?.schoolMotto ?? '');
+    setSchoolLogo(schoolBranding?.schoolLogo ?? '');
+  }, [
+    schoolBranding?.schoolName,
+    schoolBranding?.schoolMotto,
+    schoolBranding?.schoolLogo,
+  ]);
 
   useEffect(() => {
     setDisplayName(userProfile?.displayName || currentUser.displayName || '');
@@ -390,7 +485,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setPeriodLocked(saved.academicPeriodLocked);
       onAcademicPeriodUpdated?.(saved);
       setPeriodSuccess(
-        successMsg ?? `Aktif: TP ${saved.academicYear} ${saved.semester}.`
+        successMsg ?? `Aktif: TA ${saved.academicYear} ${saved.semester}.`
       );
     } catch (error) {
       setSelectedYear(propAcademicYear || DEFAULT_ACADEMIC_YEAR);
@@ -451,7 +546,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onAcademicPeriodUpdated?.(saved);
       setPeriodSuccess(
         saved.academicPeriodLocked
-          ? `Dikunci: TP ${saved.academicYear} ${saved.semester}.`
+          ? `Dikunci: TA ${saved.academicYear} ${saved.semester}.`
           : `Kunci dibuka. Tahun ajaran & semester dapat diubah.`
       );
     } catch (error) {
@@ -462,6 +557,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       );
     } finally {
       setPeriodSaving(false);
+    }
+  };
+
+  const handleLogoFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBrandingError(null);
+    setBrandingSuccess(null);
+    try {
+      const dataUrl = await resizeSchoolLogoToDataUrl(file);
+      setSchoolLogo(dataUrl);
+    } catch (error) {
+      setBrandingError(
+        error instanceof Error ? error.message : 'Gagal memuat logo sekolah.'
+      );
+    }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isEmailPasswordOwner) return;
+    setBrandingError(null);
+    setBrandingSuccess(null);
+    setBrandingSaving(true);
+    try {
+      const saved = await saveSchoolBrandingDoc(currentUser.uid, {
+        schoolName,
+        schoolMotto,
+        schoolLogo,
+      });
+      setSchoolName(saved.schoolName);
+      setSchoolMotto(saved.schoolMotto);
+      setSchoolLogo(saved.schoolLogo);
+      onSchoolBrandingUpdated?.(saved);
+      setBrandingSuccess('Identitas sekolah berhasil disimpan.');
+    } catch (error) {
+      setBrandingError(
+        error instanceof Error
+          ? error.message
+          : 'Gagal menyimpan identitas sekolah.'
+      );
+    } finally {
+      setBrandingSaving(false);
     }
   };
 
@@ -1296,6 +1437,138 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <div className="space-y-4 lg:col-span-7">
             <section className="rounded-xl border border-slate-200/80 bg-white p-4 sm:p-5">
+              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+                <School className="h-4 w-4 text-brand-700" />
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Identitas Sekolah
+                </h2>
+              </div>
+
+              <form onSubmit={handleSaveBranding} className="mt-3.5 space-y-3.5">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                  <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-[#F8FAFC]">
+                    {schoolLogo ? (
+                      <img
+                        src={schoolLogo}
+                        alt="Pratinjau logo sekolah"
+                        className="h-full w-full object-contain p-1"
+                      />
+                    ) : (
+                      <School className="h-6 w-6 text-slate-300" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <p className="text-xs font-medium text-slate-700">
+                      Logo Sekolah
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="school-logo-input"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-slate-500" />
+                        <span>{schoolLogo ? 'Ganti Logo' : 'Unggah Logo'}</span>
+                        <input
+                          id="school-logo-input"
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handleLogoFileChange}
+                          className="sr-only"
+                        />
+                      </label>
+                      {schoolLogo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSchoolLogo('');
+                            setBrandingError(null);
+                            setBrandingSuccess(null);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          <span>Hapus</span>
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      PNG, JPG, atau WebP (maks. 2 MB). Otomatis diperkecil untuk
+                      tampilan header.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="school-name-input"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Nama Sekolah
+                    </label>
+                    <input
+                      id="school-name-input"
+                      type="text"
+                      maxLength={100}
+                      value={schoolName}
+                      onChange={(e) => {
+                        setSchoolName(e.target.value);
+                        setBrandingError(null);
+                        setBrandingSuccess(null);
+                      }}
+                      placeholder="Contoh: SMA Negeri 1 Harapan"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="school-motto-input"
+                      className="block text-xs font-medium text-slate-700"
+                    >
+                      Moto Sekolah
+                    </label>
+                    <input
+                      id="school-motto-input"
+                      type="text"
+                      maxLength={160}
+                      value={schoolMotto}
+                      onChange={(e) => {
+                        setSchoolMotto(e.target.value);
+                        setBrandingError(null);
+                        setBrandingSuccess(null);
+                      }}
+                      placeholder="Contoh: Berilmu, Berakhlak, Berprestasi"
+                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none transition-colors focus:border-brand-700 focus:ring-2 focus:ring-brand-700/15"
+                    />
+                  </div>
+                </div>
+
+                {brandingError && (
+                  <p className="flex items-start gap-1.5 text-xs text-rose-600">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{brandingError}</span>
+                  </p>
+                )}
+                {brandingSuccess && (
+                  <p className="flex items-start gap-1.5 text-xs text-emerald-700">
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{brandingSuccess}</span>
+                  </p>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={brandingSaving}
+                    className="inline-flex items-center justify-center rounded-lg bg-brand-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-brand-800 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {brandingSaving ? 'Menyimpan...' : 'Simpan Identitas'}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <section className="rounded-xl border border-slate-200/80 bg-white p-4 sm:p-5">
               <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-brand-700" />
@@ -1778,26 +2051,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div className="space-y-1.5 rounded-lg border border-slate-200/80 bg-[#F8FAFC] p-3">
-                <label
-                  htmlFor="edit-member-password"
-                  className="block text-[11px] font-medium text-slate-600"
-                >
-                  Ubah Password
-                </label>
-                <input
-                  id="edit-member-password"
-                  type="password"
+                <span className="block text-[11px] font-medium text-slate-600">
+                  Reset Password
+                </span>
+                <button
+                  type="button"
                   disabled
-                  value=""
-                  readOnly
-                  placeholder="Hanya dapat diubah pemilik akun"
-                  className="w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-sm text-slate-400 outline-none"
-                />
+                  title="Memerlukan backend server untuk mereset password akun lain"
+                  className="inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-400"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>Reset Password</span>
+                </button>
                 <p className="text-[11px] leading-relaxed text-slate-500">
-                  Perubahan password akun lain tidak dapat dilakukan langsung
-                  dari browser karena pembatasan keamanan autentikasi. Pemilik
-                  akun dapat mengganti password sendiri di menu Setting → Ubah
-                  Password.
+                  Reset password akun lain belum aktif dari browser karena
+                  membutuhkan akses server autentikasi.
                 </p>
               </div>
             </div>
