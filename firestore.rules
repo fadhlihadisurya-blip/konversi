@@ -102,38 +102,60 @@ service cloud.firestore {
         );
     }
 
-    function hasGradeKeys(m) {
-      return m is map
-        && m.keys().hasAll(['10', '11', '12'])
-        && m.keys().hasOnly(['10', '11', '12']);
+    function isValidBoundedInt(v, maxVal) {
+      return v is int && v >= 0 && v <= maxVal;
     }
 
-    function isValidScoresLockedByGradeMap(lockMap) {
-      return hasGradeKeys(lockMap)
-        && lockMap['10'] is bool
-        && lockMap['11'] is bool
-        && lockMap['12'] is bool;
+    function isValidFormulaText(v) {
+      return v is string && v.size() >= 1 && v.size() <= 300;
     }
 
-    function isValidFormulaByGradeMap(formulaMap) {
-      return hasGradeKeys(formulaMap)
-        && formulaMap['10'] is string && formulaMap['10'].size() >= 1 && formulaMap['10'].size() <= 300
-        && formulaMap['11'] is string && formulaMap['11'].size() >= 1 && formulaMap['11'].size() <= 300
-        && formulaMap['12'] is string && formulaMap['12'].size() >= 1 && formulaMap['12'].size() <= 300;
+    function isValidRoundingMode(v) {
+      return v is string && v.matches('^(none|ROUND|ROUNDUP|ROUNDDOWN)$');
     }
 
-    function isValidRoundingModeByGradeMap(modeMap) {
-      return hasGradeKeys(modeMap)
-        && modeMap['10'] is string && modeMap['10'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
-        && modeMap['11'] is string && modeMap['11'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
-        && modeMap['12'] is string && modeMap['12'] in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN'];
+    function isValidScoresLockedByGradeMap(m) {
+      return m is map && m.size() == 3
+        && m['10'] is bool && m['11'] is bool && m['12'] is bool;
     }
 
-    function isValidRoundingDecimalsByGradeMap(decMap) {
-      return hasGradeKeys(decMap)
-        && decMap['10'] is int && decMap['10'] >= 0 && decMap['10'] <= 2
-        && decMap['11'] is int && decMap['11'] >= 0 && decMap['11'] <= 2
-        && decMap['12'] is int && decMap['12'] >= 0 && decMap['12'] <= 2;
+    function isValidFormulaByGradeMap(m) {
+      let a = m['10'];
+      let b = m['11'];
+      let c = m['12'];
+      return m is map && m.size() == 3
+        && a is string && a.size() >= 1 && a.size() <= 300
+        && b is string && b.size() >= 1 && b.size() <= 300
+        && c is string && c.size() >= 1 && c.size() <= 300;
+    }
+
+    function isValidRoundingModeByGradeMap(m) {
+      return m is map && m.size() == 3
+        && (m['10'] + ',' + m['11'] + ',' + m['12']).matches('^(none|ROUND|ROUNDUP|ROUNDDOWN)(,(none|ROUND|ROUNDUP|ROUNDDOWN)){2}$');
+    }
+
+    function isValidRegressionScopeMap(m) {
+      return m is map && m.size() == 3
+        && (m['10'] + ',' + m['11'] + ',' + m['12']).matches('^(all|Putra|Putri)(,(all|Putra|Putri)){2}$');
+    }
+
+    function isValidGradeInts(m, pattern) {
+      let a = m['10'];
+      let b = m['11'];
+      let c = m['12'];
+      return m is map && m.size() == 3
+        && a is int && b is int && c is int
+        && (string(a) + ',' + string(b) + ',' + string(c)).matches(pattern);
+    }
+
+    function isValidGradeBoundedMaps(m, maxSize) {
+      let a = m['10'];
+      let b = m['11'];
+      let c = m['12'];
+      return m is map && m.size() == 3
+        && a is map && a.size() <= maxSize
+        && b is map && b.size() <= maxSize
+        && c is map && c.size() <= maxSize;
     }
 
     function isValidAcademicYear(val) {
@@ -250,45 +272,14 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidRegressionScopeMap(scopeMap) {
-      return scopeMap is map
-        && scopeMap.keys().hasAll(['10', '11', '12'])
-        && scopeMap.keys().hasOnly(['10', '11', '12'])
-        && scopeMap['10'] in ['all', 'Putra', 'Putri']
-        && scopeMap['11'] in ['all', 'Putra', 'Putri']
-        && scopeMap['12'] in ['all', 'Putra', 'Putri'];
-    }
-
-    function isValidRegressionByGradeMap(regMap) {
-      return regMap is map
-        && regMap.keys().hasAll(['10', '11', '12'])
-        && regMap.keys().hasOnly(['10', '11', '12'])
-        && regMap['10'] is map && regMap['10'].size() <= 20
-        && regMap['11'] is map && regMap['11'].size() <= 20
-        && regMap['12'] is map && regMap['12'].size() <= 20;
-    }
-
-    function isValidUhCountByGradeMap(countMap) {
-      return hasGradeKeys(countMap)
-        && countMap['10'] is int && countMap['10'] >= 0 && countMap['10'] <= 12
-        && countMap['11'] is int && countMap['11'] >= 0 && countMap['11'] <= 12
-        && countMap['12'] is int && countMap['12'] >= 0 && countMap['12'] <= 12;
-    }
-
-    function isValidUhTitlesByGradeMap(titlesMap) {
-      return hasGradeKeys(titlesMap)
-        && titlesMap['10'] is map && titlesMap['10'].size() <= 15
-        && titlesMap['11'] is map && titlesMap['11'].size() <= 15
-        && titlesMap['12'] is map && titlesMap['12'].size() <= 15;
-    }
-
     function isValidAssessmentConfig(data, userId) {
-      return data.keys().hasAll([
+      let k = data.keys();
+      return k.hasAll([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'kkm',
           'uhTitlesByGrade', 'regressionByGrade', 'roundingMode', 'roundingDecimals',
           'createdAt', 'updatedAt'
         ])
-        && data.keys().hasOnly([
+        && k.hasOnly([
           'ownerId', 'uhCountByGrade', 'hasPTS', 'hasPAS', 'formula', 'formulaByGrade', 'kkm',
           'uhTitlesByGrade', 'regressionByGrade', 'regressionScopeByGrade',
           'regressionByGradePutra', 'regressionByGradePutri',
@@ -297,32 +288,22 @@ service cloud.firestore {
           'academicYear', 'semester', 'academicPeriodLocked', 'academicPeriods', 'subjectLocked',
           'createdAt', 'updatedAt'
         ])
-        && data.ownerId is string
-        && isValidId(data.ownerId)
         && data.ownerId == userId
-        && isValidUhCountByGradeMap(data.uhCountByGrade)
+        && isValidGradeInts(data.uhCountByGrade, '^([0-9]|1[0-2])(,([0-9]|1[0-2])){2}$')
         && data.hasPTS is bool
         && data.hasPAS is bool
-        && data.formula is string
-        && data.formula.size() >= 1
-        && data.formula.size() <= 300
+        && isValidFormulaText(data.formula)
         && (!('formulaByGrade' in data) || isValidFormulaByGradeMap(data.formulaByGrade))
-        && data.kkm is number
-        && data.kkm >= 0
-        && data.kkm <= 100
-        && isValidUhTitlesByGradeMap(data.uhTitlesByGrade)
-        && isValidRegressionByGradeMap(data.regressionByGrade)
+        && data.kkm is number && data.kkm >= 0 && data.kkm <= 100
+        && isValidGradeBoundedMaps(data.uhTitlesByGrade, 15)
+        && isValidGradeBoundedMaps(data.regressionByGrade, 20)
         && (!('regressionScopeByGrade' in data) || isValidRegressionScopeMap(data.regressionScopeByGrade))
-        && (!('regressionByGradePutra' in data) || isValidRegressionByGradeMap(data.regressionByGradePutra))
-        && (!('regressionByGradePutri' in data) || isValidRegressionByGradeMap(data.regressionByGradePutri))
-        && data.roundingMode is string
-        && data.roundingMode.size() <= 16
-        && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']
+        && (!('regressionByGradePutra' in data) || isValidGradeBoundedMaps(data.regressionByGradePutra, 20))
+        && (!('regressionByGradePutri' in data) || isValidGradeBoundedMaps(data.regressionByGradePutri, 20))
+        && isValidRoundingMode(data.roundingMode)
         && (!('roundingModeByGrade' in data) || isValidRoundingModeByGradeMap(data.roundingModeByGrade))
-        && data.roundingDecimals is int
-        && data.roundingDecimals >= 0
-        && data.roundingDecimals <= 2
-        && (!('roundingDecimalsByGrade' in data) || isValidRoundingDecimalsByGradeMap(data.roundingDecimalsByGrade))
+        && isValidBoundedInt(data.roundingDecimals, 2)
+        && (!('roundingDecimalsByGrade' in data) || isValidGradeInts(data.roundingDecimalsByGrade, '^[0-2](,[0-2]){2}$'))
         && (!('scoresLocked' in data) || data.scoresLocked is bool)
         && (!('scoresLockedByGrade' in data) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
         && (!('academicYear' in data) || isValidAcademicYear(data.academicYear))
@@ -345,21 +326,21 @@ service cloud.firestore {
           'academicYear', 'semester', 'academicPeriodLocked', 'academicPeriods', 'subjectLocked', 'updatedAt'
         ])
         && data.ownerId == userId
-        && (!('uhCountByGrade' in changed) || isValidUhCountByGradeMap(data.uhCountByGrade))
+        && (!('uhCountByGrade' in changed) || isValidGradeInts(data.uhCountByGrade, '^([0-9]|1[0-2])(,([0-9]|1[0-2])){2}$'))
         && (!('hasPTS' in changed) || data.hasPTS is bool)
         && (!('hasPAS' in changed) || data.hasPAS is bool)
-        && (!('formula' in changed) || (data.formula is string && data.formula.size() >= 1 && data.formula.size() <= 300))
+        && (!('formula' in changed) || isValidFormulaText(data.formula))
         && (!('formulaByGrade' in changed) || isValidFormulaByGradeMap(data.formulaByGrade))
         && (!('kkm' in changed) || (data.kkm is number && data.kkm >= 0 && data.kkm <= 100))
-        && (!('uhTitlesByGrade' in changed) || isValidUhTitlesByGradeMap(data.uhTitlesByGrade))
-        && (!('regressionByGrade' in changed) || isValidRegressionByGradeMap(data.regressionByGrade))
+        && (!('uhTitlesByGrade' in changed) || isValidGradeBoundedMaps(data.uhTitlesByGrade, 15))
+        && (!('regressionByGrade' in changed) || isValidGradeBoundedMaps(data.regressionByGrade, 20))
         && (!('regressionScopeByGrade' in changed) || isValidRegressionScopeMap(data.regressionScopeByGrade))
-        && (!('regressionByGradePutra' in changed) || isValidRegressionByGradeMap(data.regressionByGradePutra))
-        && (!('regressionByGradePutri' in changed) || isValidRegressionByGradeMap(data.regressionByGradePutri))
-        && (!('roundingMode' in changed) || (data.roundingMode is string && data.roundingMode.size() <= 16 && data.roundingMode in ['none', 'ROUND', 'ROUNDUP', 'ROUNDDOWN']))
+        && (!('regressionByGradePutra' in changed) || isValidGradeBoundedMaps(data.regressionByGradePutra, 20))
+        && (!('regressionByGradePutri' in changed) || isValidGradeBoundedMaps(data.regressionByGradePutri, 20))
+        && (!('roundingMode' in changed) || isValidRoundingMode(data.roundingMode))
         && (!('roundingModeByGrade' in changed) || isValidRoundingModeByGradeMap(data.roundingModeByGrade))
-        && (!('roundingDecimals' in changed) || (data.roundingDecimals is int && data.roundingDecimals >= 0 && data.roundingDecimals <= 2))
-        && (!('roundingDecimalsByGrade' in changed) || isValidRoundingDecimalsByGradeMap(data.roundingDecimalsByGrade))
+        && (!('roundingDecimals' in changed) || isValidBoundedInt(data.roundingDecimals, 2))
+        && (!('roundingDecimalsByGrade' in changed) || isValidGradeInts(data.roundingDecimalsByGrade, '^[0-2](,[0-2]){2}$'))
         && (!('scoresLocked' in changed) || data.scoresLocked is bool)
         && (!('scoresLockedByGrade' in changed) || isValidScoresLockedByGradeMap(data.scoresLockedByGrade))
         && (!('academicYear' in changed) || isValidAcademicYear(data.academicYear))
@@ -738,74 +719,84 @@ service cloud.firestore {
           && isWorkspaceOwner(userId);
       }
 
-      match /settings/{settingId} {
+      match /settings/assessment {
         allow get: if isWorkspaceMember(userId)
-          && isValidId(settingId)
-          && (settingId in ['assessment', 'lock', 'branding'] || isPeriodAssessmentId(settingId))
           && exists(/databases/$(database)/documents/users/$(userId));
         allow list: if false;
-        allow create: if isValidId(settingId)
+        allow create: if isOwner(userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && (
-            (
-              settingId == 'assessment'
-              && isOwner(userId)
-              && isValidAssessmentConfig(incoming(), userId)
-              && existsAfter(/databases/$(database)/documents/users/$(userId))
-            )
-            ||
-            (
-              isPeriodAssessmentId(settingId)
-              && isWorkspaceMember(userId)
-              && isValidAssessmentConfig(incoming(), userId)
-              && exists(/databases/$(database)/documents/users/$(userId))
-            )
-            ||
-            (
-              settingId == 'lock'
-              && isWorkspaceOwner(userId)
-              && isValidGradeLockConfig(incoming(), userId)
-              && exists(/databases/$(database)/documents/users/$(userId))
-            )
-            ||
-            (
-              settingId == 'branding'
-              && isWorkspaceOwner(userId)
-              && isValidSchoolBranding(incoming(), userId)
-              && exists(/databases/$(database)/documents/users/$(userId))
-            )
-          );
-        allow update: if isValidId(settingId)
+          && isValidAssessmentConfig(incoming(), userId)
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isWorkspaceMember(userId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId))
-          && (
-            (
-              (settingId == 'assessment' || isPeriodAssessmentId(settingId))
-              && isWorkspaceMember(userId)
-              && isValidAssessmentConfigUpdate(incoming(), existing(), userId)
-            )
-            ||
-            (
-              settingId == 'lock'
-              && isWorkspaceOwner(userId)
-              && isValidGradeLockConfig(incoming(), userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'lockPasswordHash', 'lockPasswordSalt', 'updatedAt'
-              ])
-            )
-            ||
-            (
-              settingId == 'branding'
-              && isWorkspaceOwner(userId)
-              && isValidSchoolBranding(incoming(), userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'schoolName', 'schoolMotto', 'schoolLogo', 'updatedAt'
-              ])
-            )
-          );
+          && isValidAssessmentConfigUpdate(incoming(), existing(), userId);
+        allow delete: if false;
+      }
+
+      match /settings/lock {
+        allow get: if isWorkspaceMember(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isWorkspaceOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidGradeLockConfig(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isWorkspaceOwner(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidGradeLockConfig(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lockPasswordHash', 'lockPasswordSalt', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /settings/branding {
+        allow get: if isWorkspaceMember(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isWorkspaceOwner(userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidSchoolBranding(incoming(), userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isWorkspaceOwner(userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidSchoolBranding(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'schoolName', 'schoolMotto', 'schoolLogo', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /settings/{settingId} {
+        allow get: if isWorkspaceMember(userId)
+          && isPeriodAssessmentId(settingId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if false;
+        allow create: if isPeriodAssessmentId(settingId)
+          && isWorkspaceMember(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isValidAssessmentConfig(incoming(), userId);
+        allow update: if isPeriodAssessmentId(settingId)
+          && isWorkspaceMember(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isValidAssessmentConfigUpdate(incoming(), existing(), userId);
         allow delete: if false;
       }
 

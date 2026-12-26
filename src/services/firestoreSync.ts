@@ -2103,40 +2103,85 @@ export async function saveConfigDoc(
     patch.updatedAt = serverTimestamp();
     const docRef = doc(db, 'users', uid, 'settings', settingId);
     let activeOp: OperationType = OperationType.UPDATE;
+    let activeMethod = isPeriodDoc ? 'getDoc' : 'updateDoc';
     let activeKeys = Object.keys(patch);
+    let lastCreateData: Record<string, unknown> | null = null;
     try {
       if (isPeriodDoc) {
-        await runTransaction(db, async (tx) => {
-          activeOp = OperationType.GET;
-          const existingSnap = await tx.get(docRef);
-          if (!existingSnap.exists()) {
-            const createData = {
-              ...payload,
-              scoresLocked: false,
-              scoresLockedByGrade: {
-                '10': Boolean(config.scoresLockedByGrade?.[10]),
-                '11': Boolean(config.scoresLockedByGrade?.[11]),
-                '12': Boolean(config.scoresLockedByGrade?.[12]),
-              },
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            };
-            activeOp = OperationType.CREATE;
-            activeKeys = Object.keys(createData);
-            tx.set(docRef, createData);
+        activeOp = OperationType.GET;
+        activeMethod = 'getDoc';
+        const existingSnap = await getDoc(docRef);
+        if (!existingSnap.exists()) {
+          const createData: Record<string, unknown> = {
+            ...payload,
+            kkm: Number.isFinite(payload.kkm) ? payload.kkm : 75,
+            uhCountByGrade: {
+              '10': Math.trunc(payload.uhCountByGrade['10']) || 0,
+              '11': Math.trunc(payload.uhCountByGrade['11']) || 0,
+              '12': Math.trunc(payload.uhCountByGrade['12']) || 0,
+            },
+            roundingDecimals: Math.trunc(payload.roundingDecimals) || 0,
+            roundingDecimalsByGrade: {
+              '10': Math.trunc(payload.roundingDecimalsByGrade['10']) || 0,
+              '11': Math.trunc(payload.roundingDecimalsByGrade['11']) || 0,
+              '12': Math.trunc(payload.roundingDecimalsByGrade['12']) || 0,
+            },
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          lastCreateData = createData;
+          activeOp = OperationType.CREATE;
+          activeMethod = 'setDoc';
+          activeKeys = Object.keys(createData);
+          try {
+            await setDoc(docRef, createData);
             return;
+          } catch (createErr) {
+            const code =
+              createErr && typeof createErr === 'object' && 'code' in createErr
+                ? String((createErr as { code?: unknown }).code ?? '')
+                : '';
+            if (code === 'permission-denied') {
+              try {
+                const retrySnap = await getDoc(docRef);
+                if (retrySnap.exists()) {
+                  activeOp = OperationType.UPDATE;
+                  activeMethod = 'updateDocAfterRace';
+                  activeKeys = Object.keys(patch);
+                  await updateDoc(docRef, patch);
+                  return;
+                }
+              } catch {
+                // Fall through to report original createErr
+              }
+            }
+            throw createErr;
           }
-          activeOp = OperationType.UPDATE;
-          activeKeys = Object.keys(patch);
-          tx.update(docRef, patch);
-        });
+        }
+        activeOp = OperationType.UPDATE;
+        activeMethod = 'updateDoc';
+        activeKeys = Object.keys(patch);
+        await updateDoc(docRef, patch);
         return;
       }
       await updateDoc(docRef, patch);
     } catch (opError) {
       const baseMsg = opError instanceof Error ? opError.message : String(opError);
+      const errCode =
+        opError && typeof opError === 'object' && 'code' in opError
+          ? String((opError as { code?: unknown }).code ?? '')
+          : '';
+      const has101112 = (obj: unknown): boolean => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        const ks = Object.keys(obj as Record<string, unknown>);
+        return ks.length === 3 && ks.includes('10') && ks.includes('11') && ks.includes('12');
+      };
+      const cd = lastCreateData as Record<string, unknown> | null;
+      const diag = cd
+        ? ` diag={method:${activeMethod},code:${errCode},sid:${settingId},ownerMatch:${cd.ownerId === uid},kkm:${String(cd.kkm)}(${typeof cd.kkm}),uhInt:${Number.isInteger((cd.uhCountByGrade as Record<string, unknown>)['10'])}/${Number.isInteger((cd.uhCountByGrade as Record<string, unknown>)['11'])}/${Number.isInteger((cd.uhCountByGrade as Record<string, unknown>)['12'])},decInt:${Number.isInteger(cd.roundingDecimals)}|${Number.isInteger((cd.roundingDecimalsByGrade as Record<string, unknown>)['10'])}/${Number.isInteger((cd.roundingDecimalsByGrade as Record<string, unknown>)['11'])}/${Number.isInteger((cd.roundingDecimalsByGrade as Record<string, unknown>)['12'])},gk:${has101112(cd.uhCountByGrade)}/${has101112(cd.formulaByGrade)}/${has101112(cd.uhTitlesByGrade)}/${has101112(cd.regressionByGrade)}/${has101112(cd.regressionScopeByGrade)}/${has101112(cd.regressionByGradePutra)}/${has101112(cd.regressionByGradePutri)}/${has101112(cd.roundingModeByGrade)}/${has101112(cd.roundingDecimalsByGrade)},apArr:${Array.isArray(cd.academicPeriods)},apLen:${Array.isArray(cd.academicPeriods) ? cd.academicPeriods.length : -1},tsEq:${cd.createdAt !== undefined && cd.updatedAt !== undefined},yr:${String(cd.academicYear)},sem:${String(cd.semester)}}`
+        : ` diag={method:${activeMethod},code:${errCode},sid:${settingId}}`;
       handleFirestoreError(
-        new Error(`${baseMsg} [keys: ${activeKeys.join(',')}]`),
+        new Error(`${baseMsg} [keys: ${activeKeys.join(',')}]${diag}`),
         activeOp,
         path
       );
