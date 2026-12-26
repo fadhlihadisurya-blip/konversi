@@ -482,7 +482,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'actorUid', 'actorName', 'actorRole',
-          'action', 'target', 'summary', 'createdAt'
+          'action', 'target', 'summary', 'subject', 'createdAt'
         ])
         && data.id is string
         && isValidId(data.id)
@@ -515,6 +515,7 @@ service cloud.firestore {
         && data.summary is string
         && data.summary.size() >= 1
         && data.summary.size() <= 320
+        && (!('subject' in data) || (data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100))
         && data.createdAt is timestamp;
     }
 

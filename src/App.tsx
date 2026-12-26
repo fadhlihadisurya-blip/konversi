@@ -52,6 +52,7 @@ import {
   DEFAULT_SUBJECT,
   GradeLevel,
   GradeLockConfig,
+  getPreviousAcademicPeriod,
   HistoryActor,
   normalizeActiveSubject,
   RegressionBounds,
@@ -109,6 +110,8 @@ export default function App() {
   const [periodConfig, setPeriodConfig] = useState<AssessmentConfig | null>(
     null
   );
+  const [prevPeriodConfig, setPrevPeriodConfig] =
+    useState<AssessmentConfig | null>(null);
   const [lockConfig, setLockConfig] = useState<GradeLockConfig>({
     configured: false,
   });
@@ -122,6 +125,23 @@ export default function App() {
   const activePeriodKey = useMemo(
     () => buildPeriodKey(masterConfig.academicYear, masterConfig.semester),
     [masterConfig.academicYear, masterConfig.semester]
+  );
+
+  const previousPeriod = useMemo(
+    () =>
+      getPreviousAcademicPeriod(
+        masterConfig.academicYear,
+        masterConfig.semester
+      ),
+    [masterConfig.academicYear, masterConfig.semester]
+  );
+
+  const previousPeriodKey = useMemo(
+    () =>
+      previousPeriod
+        ? buildPeriodKey(previousPeriod.academicYear, previousPeriod.semester)
+        : null,
+    [previousPeriod]
   );
 
   const activeSubject = useMemo(
@@ -159,20 +179,23 @@ export default function App() {
     [classes]
   );
 
-  const prevGanjilData = useMemo(() => {
-    if (masterConfig.semester !== 'Genap') {
+  const prevPeriodData = useMemo(() => {
+    if (!previousPeriodKey) {
       return null;
     }
-    const sourcePeriodKey = buildPeriodKey(masterConfig.academicYear, 'Ganjil');
+    const sourceConfig =
+      previousPeriodKey === DEFAULT_PERIOD_KEY
+        ? masterConfig
+        : prevPeriodConfig ?? buildDefaultPeriodConfig(masterConfig);
     const sourceClasses = allClasses.filter(
       (c) =>
-        (c.periodKey || DEFAULT_PERIOD_KEY) === sourcePeriodKey &&
+        (c.periodKey || DEFAULT_PERIOD_KEY) === previousPeriodKey &&
         classMatchesSubject(c.subject, activeSubject, c.subjects)
     );
     const sourceClassMap = new Map(sourceClasses.map((c) => [c.id, c]));
     const sourceStudents = allStudents.filter(
       (s) =>
-        (s.periodKey || DEFAULT_PERIOD_KEY) === sourcePeriodKey &&
+        (s.periodKey || DEFAULT_PERIOD_KEY) === previousPeriodKey &&
         sourceClassMap.has(s.classId)
     );
     const computedRows =
@@ -181,7 +204,7 @@ export default function App() {
             sourceStudents,
             sourceClasses,
             sourceStudents,
-            masterConfig
+            sourceConfig
           )
         : [];
     const finalBySourceId = new Map<string, number>();
@@ -214,7 +237,15 @@ export default function App() {
       finalByMappedId,
       finalByNisName,
     };
-  }, [allClasses, allStudents, masterConfig, activePeriodKey, activeSubject]);
+  }, [
+    allClasses,
+    allStudents,
+    masterConfig,
+    prevPeriodConfig,
+    previousPeriodKey,
+    activePeriodKey,
+    activeSubject,
+  ]);
 
   const students = useMemo(() => {
     const activeClassMap = new Map(classes.map((c) => [c.id, c]));
@@ -223,23 +254,20 @@ export default function App() {
         (s.periodKey || DEFAULT_PERIOD_KEY) === activePeriodKey &&
         activeClassIdSet.has(s.classId)
     );
-    if (!prevGanjilData) {
+    if (!prevPeriodData) {
       return base;
     }
     return base.map((s) => {
       const existingPrev = s.scores?.NILAI_SEBELUMNYA;
-      if (existingPrev !== null && existingPrev !== undefined) {
-        return s;
-      }
-      let derivedPrev = prevGanjilData.finalByMappedId.get(s.id);
+      let derivedPrev = prevPeriodData.finalByMappedId.get(s.id);
       if (derivedPrev === undefined) {
         const cls = activeClassMap.get(s.classId);
         if (cls) {
           const nisKey = `${cls.grade}::${s.nis.trim().toLowerCase()}::${s.name.trim().toLowerCase()}`;
-          derivedPrev = prevGanjilData.finalByNisName.get(nisKey);
+          derivedPrev = prevPeriodData.finalByNisName.get(nisKey);
         }
       }
-      if (derivedPrev === undefined) {
+      if (derivedPrev === undefined || existingPrev === derivedPrev) {
         return s;
       }
       return {
@@ -250,7 +278,7 @@ export default function App() {
         },
       };
     });
-  }, [allStudents, classes, activePeriodKey, activeClassIdSet, prevGanjilData]);
+  }, [allStudents, classes, activePeriodKey, activeClassIdSet, prevPeriodData]);
 
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
   const [selectedClassIds, setSelectedClassIds] = useState<string[] | null>(
@@ -299,6 +327,7 @@ export default function App() {
   const classesRef = useRef<ClassRoom[]>(classes);
   const activePeriodKeyRef = useRef<string>(activePeriodKey);
   const prevPeriodKeyRef = useRef<string>(activePeriodKey);
+  const activeSubjectRef = useRef<string>(activeSubject);
   const userProfileRef = useRef<UserAccountProfile | null>(userProfile);
   const lastEditMetaRef = useRef<{
     type: 'score' | 'config';
@@ -401,13 +430,34 @@ export default function App() {
   useEffect(() => {
     if (
       !workspaceReady ||
+      !currentUser ||
+      !previousPeriodKey ||
+      previousPeriodKey === DEFAULT_PERIOD_KEY
+    ) {
+      setPrevPeriodConfig(null);
+      return;
+    }
+    const targetUid = workspaceUidRef.current ?? currentUser.uid;
+    const unsub = subscribePeriodConfig(
+      targetUid,
+      previousPeriodKey,
+      (cloudPrevCfg) => {
+        setPrevPeriodConfig(cloudPrevCfg);
+      }
+    );
+    return () => unsub();
+  }, [workspaceReady, currentUser, previousPeriodKey]);
+
+  useEffect(() => {
+    if (
+      !workspaceReady ||
       !classesLoadedFromCloud ||
       !studentsLoadedFromCloud ||
       !currentUser ||
-      config.semester !== 'Genap' ||
+      !previousPeriodKey ||
       classes.length > 0 ||
-      !prevGanjilData ||
-      prevGanjilData.sourceClasses.length === 0
+      !prevPeriodData ||
+      prevPeriodData.sourceClasses.length === 0
     ) {
       return;
     }
@@ -422,9 +472,9 @@ export default function App() {
     let cancelled = false;
     seedGenapPeriodFromGanjilDoc(
       targetUid,
-      prevGanjilData.sourceClasses,
-      prevGanjilData.sourceStudents,
-      prevGanjilData.finalBySourceId,
+      prevPeriodData.sourceClasses,
+      prevPeriodData.sourceStudents,
+      prevPeriodData.finalBySourceId,
       activePeriodKey
     )
       .then(({ classes: seededClasses, students: seededStudents }) => {
@@ -455,9 +505,9 @@ export default function App() {
     classesLoadedFromCloud,
     studentsLoadedFromCloud,
     currentUser,
-    config.semester,
+    previousPeriodKey,
     classes.length,
-    prevGanjilData,
+    prevPeriodData,
     activePeriodKey,
     activeSubject,
   ]);
@@ -472,6 +522,10 @@ export default function App() {
   useEffect(() => {
     userProfileRef.current = userProfile;
   }, [userProfile]);
+
+  useEffect(() => {
+    activeSubjectRef.current = activeSubject;
+  }, [activeSubject]);
 
   const getHistoryActor = (): HistoryActor | null => {
     if (!currentUser) return null;
@@ -499,11 +553,14 @@ export default function App() {
     const targetUid = workspaceUidRef.current ?? currentUser.uid;
     const actor = getHistoryActor();
     if (!actor) return;
-    void logWorkspaceChange(targetUid, actor, { action, target, summary }).catch(
-      (err) => {
-        console.warn('Gagal mencatat history perubahan:', err);
-      }
-    );
+    void logWorkspaceChange(targetUid, actor, {
+      action,
+      target,
+      summary,
+      subject: activeSubjectRef.current,
+    }).catch((err) => {
+      console.warn('Gagal mencatat history perubahan:', err);
+    });
   };
 
   const formatScoreLabel = (colKey: string): string => {
@@ -731,6 +788,7 @@ export default function App() {
         seededGenapKeysRef.current.clear();
         setMasterConfig(INITIAL_CONFIG);
         setPeriodConfig(null);
+        setPrevPeriodConfig(null);
         setSchoolBranding({ schoolName: '', schoolMotto: '', schoolLogo: '' });
         configRef.current = INITIAL_CONFIG;
         lastCommittedConfigRef.current = null;
@@ -1991,11 +2049,6 @@ export default function App() {
     if (currentUser) {
       const targetUid = workspaceUidRef.current ?? currentUser.uid;
       updateClassDoc(targetUid, id, data).catch(reportAsyncError);
-      recordHistory(
-        'class_update',
-        data.name,
-        `Informasi kelas diperbarui (${data.subject}, KKM ${data.kkm})`
-      );
     }
   };
 
@@ -2020,13 +2073,6 @@ export default function App() {
         cleanSubjects,
         targetClass?.subject
       ).catch(reportAsyncError);
-      if (targetClass) {
-        recordHistory(
-          'class_update',
-          targetClass.name,
-          `Mata pelajaran kelas diperbarui: ${cleanSubjects.join(', ')}`
-        );
-      }
     }
   };
 
@@ -2493,6 +2539,7 @@ export default function App() {
           <HistoryView
             workspaceUid={workspaceUidRef.current ?? currentUser.uid}
             currentUid={currentUser.uid}
+            activeSubject={activeSubject}
           />
         )}
 

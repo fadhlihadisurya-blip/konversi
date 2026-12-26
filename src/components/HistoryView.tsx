@@ -3,7 +3,6 @@ import { QueryDocumentSnapshot } from 'firebase/firestore';
 import { Clock, History } from 'lucide-react';
 import {
   fetchOlderWorkspaceHistory,
-  fetchWorkspaceHistoryCount,
   HISTORY_PAGE_SIZE,
   subscribeWorkspaceHistory,
 } from '../services/firestoreSync';
@@ -12,7 +11,19 @@ import { ChangeLogAction, ChangeLogEntry } from '../types/academic';
 interface HistoryViewProps {
   workspaceUid: string;
   currentUid: string;
+  activeSubject: string;
 }
+
+const SCORE_SCOPED_ACTIONS = new Set<ChangeLogAction>([
+  'score_update',
+  'bulk_score',
+  'config_update',
+  'uh_delete',
+  'scores_lock',
+  'scores_unlock',
+  'undo',
+  'redo',
+]);
 
 const ACTION_LABELS: Record<ChangeLogAction, string> = {
   score_update: 'Nilai',
@@ -70,6 +81,7 @@ function formatRelativeTime(iso: string, nowMs: number): string {
 export const HistoryView: React.FC<HistoryViewProps> = ({
   workspaceUid,
   currentUid,
+  activeSubject,
 }) => {
   const [liveLogs, setLiveLogs] = useState<ChangeLogEntry[]>([]);
   const [olderLogs, setOlderLogs] = useState<ChangeLogEntry[]>([]);
@@ -78,7 +90,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -89,7 +100,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     setLastDoc(null);
     setHasMore(false);
     setLoadMoreError(null);
-    setTotalCount(null);
 
     let hasInitializedCursor = false;
 
@@ -108,14 +118,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       HISTORY_PAGE_SIZE
     );
 
-    void fetchWorkspaceHistoryCount(workspaceUid)
-      .then((count) => {
-        if (active) setTotalCount(count);
-      })
-      .catch(() => {
-        // Fallback smoothly to loaded log count if aggregation fails
-      });
-
     return () => {
       active = false;
       unsub();
@@ -129,6 +131,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
+  const normalizedSubject = activeSubject.trim().toLowerCase();
+
   const mergedLogs = useMemo(() => {
     const byId = new Map<string, ChangeLogEntry>();
     for (const entry of liveLogs) {
@@ -139,14 +143,29 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
         byId.set(entry.id, entry);
       }
     }
-    const list = Array.from(byId.values());
+    const list = Array.from(byId.values()).filter((entry) => {
+      // Never display class edit history
+      if (entry.action === 'class_update') {
+        return false;
+      }
+      const entrySubject = entry.subject?.trim().toLowerCase() ?? '';
+      // Score/gradebook history must match the account's active subject
+      if (SCORE_SCOPED_ACTIONS.has(entry.action)) {
+        return Boolean(entrySubject) && entrySubject === normalizedSubject;
+      }
+      // For other entries that carry a subject tag, scope them to the active subject too
+      if (entrySubject) {
+        return entrySubject === normalizedSubject;
+      }
+      return true;
+    });
     list.sort((a, b) => {
       const idDiff = a.id.localeCompare(b.id);
       if (idDiff !== 0) return idDiff;
       return b.createdAt.localeCompare(a.createdAt);
     });
     return list;
-  }, [liveLogs, olderLogs]);
+  }, [liveLogs, olderLogs, normalizedSubject]);
 
   const handleLoadMore = async () => {
     if (!lastDoc || loadingMore) return;
@@ -172,8 +191,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
     }
   };
 
-  const displayTotalCount = Math.max(totalCount ?? 0, mergedLogs.length);
-
   return (
     <div className="space-y-4">
       <div className="flex flex-col justify-between gap-2 border-b border-slate-200/80 pb-3 sm:flex-row sm:items-end">
@@ -184,13 +201,15 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
               History Perubahan
             </h1>
             <p className="text-xs text-slate-500">
-              Menampilkan seluruh riwayat perubahan beserta pengubah dan
-              waktunya.
+              Menampilkan riwayat perubahan untuk mata pelajaran{' '}
+              <span className="font-medium text-slate-700">{activeSubject}</span>{' '}
+              beserta pengubah dan waktunya.
             </p>
           </div>
         </div>
         <span className="text-xs font-medium text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
-          {displayTotalCount} perubahan tercatat
+          {mergedLogs.length}
+          {hasMore ? '+' : ''} perubahan tercatat
         </span>
       </div>
 
@@ -199,15 +218,34 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           Memuat riwayat perubahan...
         </div>
       ) : mergedLogs.length === 0 ? (
-        <div className="flex h-52 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">
-          <Clock className="h-6 w-6 text-slate-300" />
-          <p className="mt-2 text-sm font-medium text-slate-700">
-            Belum ada riwayat perubahan
-          </p>
-          <p className="mt-1 max-w-sm text-xs text-slate-500">
-            Setiap perubahan nilai, formula, kelas, murid, atau aktivitas kunci
-            nilai akan otomatis tercatat di sini.
-          </p>
+        <div className="space-y-3">
+          <div className="flex h-52 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-white px-6 text-center">
+            <Clock className="h-6 w-6 text-slate-300" />
+            <p className="mt-2 text-sm font-medium text-slate-700">
+              Belum ada riwayat perubahan untuk {activeSubject}
+            </p>
+            <p className="mt-1 max-w-sm text-xs text-slate-500">
+              Perubahan nilai, formula, murid, atau aktivitas kunci nilai pada
+              mata pelajaran {activeSubject} akan otomatis tercatat di sini.
+            </p>
+          </div>
+          {(hasMore || loadMoreError) && (
+            <div className="flex flex-col items-center gap-2 pt-1">
+              {loadMoreError && (
+                <p className="text-xs text-red-600">{loadMoreError}</p>
+              )}
+              {hasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMore}
+                  disabled={loadingMore}
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {loadingMore ? 'Memuat...' : 'Muat lebih banyak'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3">

@@ -570,6 +570,12 @@
           "maxLength": 320,
           "description": "Concise human-readable description of the change."
         },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Optional subject name associated with the logged change for per-subject history filtering."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

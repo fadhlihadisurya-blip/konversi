@@ -40,9 +40,11 @@ import {
   AcademicPeriodEntry,
   AcademicSemester,
   ClassRoom,
+  compareAcademicPeriods,
   DEFAULT_ACADEMIC_SEMESTER,
   DEFAULT_ACADEMIC_YEAR,
   DEFAULT_SUBJECT,
+  getNextAcademicPeriod,
   SchoolBranding,
   TEACHER_SUBJECT_ROLES,
   UserAccountProfile,
@@ -447,19 +449,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const registeredPeriods: AcademicPeriodEntry[] =
+  const registeredPeriods: AcademicPeriodEntry[] = (
     propAcademicPeriods && propAcademicPeriods.length > 0
-      ? propAcademicPeriods
-      : [{ academicYear: DEFAULT_ACADEMIC_YEAR, semester: DEFAULT_ACADEMIC_SEMESTER }];
+      ? [...propAcademicPeriods]
+      : [{ academicYear: DEFAULT_ACADEMIC_YEAR, semester: DEFAULT_ACADEMIC_SEMESTER }]
+  ).sort(compareAcademicPeriods);
 
   const yearOptionsSet = new Set<string>([
     ...ACADEMIC_YEAR_OPTIONS,
     ...registeredPeriods.map((p) => p.academicYear),
     selectedYear,
   ]);
-  const yearOptions = Array.from(yearOptionsSet).sort((a, b) =>
-    a.localeCompare(b)
-  );
+  const yearOptions = Array.from(yearOptionsSet).sort((a, b) => {
+    const ya = Number(a.split('/')[0]) || 0;
+    const yb = Number(b.split('/')[0]) || 0;
+    return ya - yb;
+  });
 
   const switchAcademicPeriod = async (
     nextYear: string,
@@ -1247,10 +1252,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={() => {
               setPeriodError(null);
               setPeriodSuccess(null);
-              setNewPeriodYear(selectedYear);
-              setNewPeriodSemester(
-                selectedSemester === 'Ganjil' ? 'Genap' : 'Ganjil'
+              const nextPeriod = getNextAcademicPeriod(
+                selectedYear,
+                selectedSemester
               );
+              setNewPeriodYear(nextPeriod.academicYear);
+              setNewPeriodSemester(nextPeriod.semester);
               setShowAddPeriodForm((prev) => !prev);
             }}
             disabled={periodLocked || periodSaving}

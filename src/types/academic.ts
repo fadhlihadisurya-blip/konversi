@@ -46,12 +46,77 @@ export const DEFAULT_ACADEMIC_SEMESTER: AcademicSemester = 'Ganjil';
 export const DEFAULT_PERIOD_KEY = '2026_2027_Ganjil';
 
 export const ACADEMIC_YEAR_OPTIONS = [
-  '2025/2026',
   '2026/2027',
   '2027/2028',
   '2028/2029',
   '2029/2030',
+  '2030/2031',
 ] as const;
+
+export function parseAcademicYearStart(academicYear?: string): number {
+  if (typeof academicYear !== 'string') return 2026;
+  const match = /^(\d{4})\/(\d{4})$/.exec(academicYear.trim());
+  return match ? Number(match[1]) : 2026;
+}
+
+export function compareAcademicPeriods(
+  a: AcademicPeriodEntry,
+  b: AcademicPeriodEntry
+): number {
+  const yearDiff =
+    parseAcademicYearStart(a.academicYear) -
+    parseAcademicYearStart(b.academicYear);
+  if (yearDiff !== 0) return yearDiff;
+  return a.semester === b.semester ? 0 : a.semester === 'Ganjil' ? -1 : 1;
+}
+
+export function getPreviousAcademicPeriod(
+  academicYear?: string,
+  semester?: AcademicSemester
+): AcademicPeriodEntry | null {
+  const cleanYear =
+    typeof academicYear === 'string' && /^\d{4}\/\d{4}$/.test(academicYear.trim())
+      ? academicYear.trim()
+      : DEFAULT_ACADEMIC_YEAR;
+  const cleanSem: AcademicSemester =
+    semester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER;
+
+  if (cleanSem === 'Genap') {
+    return { academicYear: cleanYear, semester: 'Ganjil' };
+  }
+
+  const startYear = parseAcademicYearStart(cleanYear);
+  const baseStartYear = parseAcademicYearStart(DEFAULT_ACADEMIC_YEAR);
+  if (startYear <= baseStartYear) {
+    return null;
+  }
+  return {
+    academicYear: `${startYear - 1}/${startYear}`,
+    semester: 'Genap',
+  };
+}
+
+export function getNextAcademicPeriod(
+  academicYear?: string,
+  semester?: AcademicSemester
+): AcademicPeriodEntry {
+  const cleanYear =
+    typeof academicYear === 'string' && /^\d{4}\/\d{4}$/.test(academicYear.trim())
+      ? academicYear.trim()
+      : DEFAULT_ACADEMIC_YEAR;
+  const cleanSem: AcademicSemester =
+    semester === 'Genap' ? 'Genap' : DEFAULT_ACADEMIC_SEMESTER;
+
+  if (cleanSem === 'Ganjil') {
+    return { academicYear: cleanYear, semester: 'Genap' };
+  }
+
+  const startYear = parseAcademicYearStart(cleanYear);
+  return {
+    academicYear: `${startYear + 1}/${startYear + 2}`,
+    semester: 'Ganjil',
+  };
+}
 
 export function buildPeriodKey(
   academicYear?: string,
@@ -378,6 +443,7 @@ export interface ChangeLogEntry {
   action: ChangeLogAction;
   target: string;
   summary: string;
+  subject?: string;
   createdAt: string;
 }
 

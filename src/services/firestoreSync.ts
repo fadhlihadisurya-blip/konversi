@@ -49,6 +49,7 @@ import {
   ChangeLogEntry,
   ClassGender,
   ClassRoom,
+  compareAcademicPeriods,
   DEFAULT_ACADEMIC_SEMESTER,
   DEFAULT_ACADEMIC_YEAR,
   DEFAULT_PERIOD_KEY,
@@ -477,11 +478,7 @@ function sanitizeAcademicPeriods(
     pushEntry(activeYear, activeSemester);
   }
 
-  out.sort((a, b) => {
-    const yCmp = a.academicYear.localeCompare(b.academicYear);
-    if (yCmp !== 0) return yCmp;
-    return a.semester === b.semester ? 0 : a.semester === 'Ganjil' ? -1 : 1;
-  });
+  out.sort(compareAcademicPeriods);
 
   return out;
 }
@@ -2474,9 +2471,9 @@ export function makePeriodScopedId(
   targetPeriodKey: string
 ): string {
   const cleanKey = sanitizePeriodKey(targetPeriodKey);
-  const cleanSrc = sanitizeDocId(sourceId, 'item');
+  const rawSrc = sanitizeDocId(sourceId, 'item');
+  const cleanSrc = rawSrc.replace(/^\d{4}_\d{4}_(?:Ganjil|Genap)-/, '') || rawSrc;
   const prefix = `${cleanKey}-`;
-  if (cleanSrc.startsWith(prefix)) return cleanSrc.slice(0, 128);
   const combined = `${prefix}${cleanSrc}`;
   if (combined.length <= 128) return combined;
   const tail = cleanSrc.slice(-(128 - prefix.length));
@@ -2619,6 +2616,9 @@ function mapDocToHistoryEntry(
       : 'config_update',
     target: String(data.target ?? 'Data Nilai'),
     summary: String(data.summary ?? ''),
+    ...(typeof data.subject === 'string' && data.subject.trim()
+      ? { subject: data.subject.trim() }
+      : {}),
     createdAt: timestampToIso(data.createdAt),
   };
 }
@@ -2630,6 +2630,7 @@ export async function logWorkspaceChange(
     action: ChangeLogAction;
     target: string;
     summary: string;
+    subject?: string;
   }
 ): Promise<void> {
   const revTs = String(Math.max(0, 9999999999999 - Date.now())).padStart(
@@ -2646,6 +2647,10 @@ export async function logWorkspaceChange(
     : 'config_update';
   const cleanRole: 'owner' | 'member' =
     actor.uid === workspaceUid ? 'owner' : 'member';
+  const cleanSubject =
+    typeof entry.subject === 'string' && entry.subject.trim()
+      ? entry.subject.trim().slice(0, 100)
+      : '';
 
   try {
     await setDoc(doc(db, 'users', workspaceUid, 'history', logId), {
@@ -2657,6 +2662,7 @@ export async function logWorkspaceChange(
       action: cleanAction,
       target: clampString(entry.target, 'Data Nilai', 160),
       summary: clampString(entry.summary, 'Perubahan disimpan', 320),
+      ...(cleanSubject ? { subject: cleanSubject } : {}),
       createdAt: serverTimestamp(),
     });
   } catch (error) {
