@@ -16,6 +16,7 @@ import {
   LockOpen,
   Plus,
   Redo2,
+  RefreshCw,
   School,
   Search,
   Trash2,
@@ -81,6 +82,11 @@ interface GradeBookViewProps {
   onUnlockScores?: (password: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenSettingsClick?: () => void;
   activeSubject?: string;
+  previousPeriodLabel?: string | null;
+  canReloadPreviousScores?: boolean;
+  onReloadPreviousScores?: (
+    studentIds: string[]
+  ) => { updatedCount: number; matchedCount: number };
 }
 
 export const GradeBookView: React.FC<GradeBookViewProps> = ({
@@ -109,10 +115,17 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
   onUnlockScores,
   onOpenSettingsClick,
   activeSubject = '',
+  previousPeriodLabel = null,
+  canReloadPreviousScores = false,
+  onReloadPreviousScores,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterNeedsFix, setFilterNeedsFix] = useState(false);
   const [copiedFinalScores, setCopiedFinalScores] = useState(false);
+  const [reloadPrevFeedback, setReloadPrevFeedback] = useState<{
+    status: 'done' | 'empty';
+    message: string;
+  } | null>(null);
   const [showConvertedSub, setShowConvertedSub] = useState(true);
   const [showNisColumn, setShowNisColumn] = useState(true);
   const [showClassColumn, setShowClassColumn] = useState(true);
@@ -227,6 +240,12 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
     const timer = window.setTimeout(() => setCopiedFinalScores(false), 1800);
     return () => window.clearTimeout(timer);
   }, [copiedFinalScores]);
+
+  useEffect(() => {
+    if (!reloadPrevFeedback) return;
+    const timer = window.setTimeout(() => setReloadPrevFeedback(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [reloadPrevFeedback]);
 
   useEffect(() => {
     if (
@@ -434,6 +453,33 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
 
     if (ok) {
       setCopiedFinalScores(true);
+    }
+  };
+
+  const handleReloadPreviousScoresClick = () => {
+    if (!onReloadPreviousScores || scoresLocked || !canReloadPreviousScores) {
+      return;
+    }
+    const targetIds = filteredRows.map((row) => row.student.id);
+    if (targetIds.length === 0) return;
+    const { updatedCount, matchedCount } = onReloadPreviousScores(targetIds);
+    const subjectLabel = activeSubject ? ` (${activeSubject})` : '';
+    const periodText = previousPeriodLabel ? `TA ${previousPeriodLabel}` : 'semester sebelumnya';
+    if (matchedCount === 0) {
+      setReloadPrevFeedback({
+        status: 'empty',
+        message: `Belum ada Nilai Akhir pada ${periodText}${subjectLabel} untuk murid yang ditampilkan.`,
+      });
+    } else if (updatedCount === 0) {
+      setReloadPrevFeedback({
+        status: 'done',
+        message: `Nilai Sebelumnya (${matchedCount} murid) sudah sesuai dengan ${periodText}${subjectLabel}.`,
+      });
+    } else {
+      setReloadPrevFeedback({
+        status: 'done',
+        message: `${updatedCount} Nilai Sebelumnya berhasil diambil dari ${periodText}${subjectLabel}.`,
+      });
     }
   };
 
@@ -1390,7 +1436,29 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+            {reloadPrevFeedback && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`flex items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium ${
+                  reloadPrevFeedback.status === 'done'
+                    ? 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800'
+                    : 'border-amber-200/80 bg-amber-50/90 text-amber-800'
+                }`}
+              >
+                <span>{reloadPrevFeedback.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setReloadPrevFeedback(null)}
+                  aria-label="Tutup pemberitahuan"
+                  className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            <div className="overflow-x-auto">
             <table className="w-auto border-collapse text-left text-sm">
               <thead>
                 {/* Row 1, 2 & 3: Asli (Putra/Putri Average/MIN/MAX) + Radio Semua/Putra/Putri + Batas Atas & Batas Bawah + RAPORT */}
@@ -1796,6 +1864,41 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
                   </th>
                   <th className="bg-[#F1F4F8] px-2.5 py-3 text-right text-slate-700 whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1">
+                      {onReloadPreviousScores && (
+                        <button
+                          type="button"
+                          disabled={
+                            scoresLocked ||
+                            !canReloadPreviousScores ||
+                            filteredRows.length === 0
+                          }
+                          onClick={handleReloadPreviousScoresClick}
+                          title={
+                            scoresLocked
+                              ? `Perubahan nilai Kelas ${selectedGrade} sedang dikunci`
+                              : !previousPeriodLabel
+                              ? 'Tidak ada semester sebelumnya'
+                              : !canReloadPreviousScores
+                              ? `Belum ada data ${activeSubject || 'mapel'} pada TA ${previousPeriodLabel}`
+                              : reloadPrevFeedback?.message ??
+                                `Ambil Nilai Akhir dari TA ${previousPeriodLabel}${activeSubject ? ` (${activeSubject})` : ''}`
+                          }
+                          aria-label="Ambil Nilai Sebelumnya dari Nilai Akhir semester sebelumnya"
+                          className={`rounded p-1 transition-colors disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400 ${
+                            reloadPrevFeedback?.status === 'done'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : reloadPrevFeedback?.status === 'empty'
+                              ? 'bg-amber-100 text-amber-700'
+                              : 'text-slate-500 hover:bg-brand-100 hover:text-brand-700'
+                          }`}
+                        >
+                          {reloadPrevFeedback?.status === 'done' ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
                       <span>Nilai Sebelumnya</span>
                       <button
                         type="button"
@@ -2098,6 +2201,7 @@ export const GradeBookView: React.FC<GradeBookViewProps> = ({
               </tfoot>
             </table>
           </div>
+          </>
         )}
       </div>
 

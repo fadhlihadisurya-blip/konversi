@@ -247,38 +247,15 @@ export default function App() {
     activeSubject,
   ]);
 
-  const students = useMemo(() => {
-    const activeClassMap = new Map(classes.map((c) => [c.id, c]));
-    const base = allStudents.filter(
-      (s) =>
-        (s.periodKey || DEFAULT_PERIOD_KEY) === activePeriodKey &&
-        activeClassIdSet.has(s.classId)
-    );
-    if (!prevPeriodData) {
-      return base;
-    }
-    return base.map((s) => {
-      const existingPrev = s.scores?.NILAI_SEBELUMNYA;
-      let derivedPrev = prevPeriodData.finalByMappedId.get(s.id);
-      if (derivedPrev === undefined) {
-        const cls = activeClassMap.get(s.classId);
-        if (cls) {
-          const nisKey = `${cls.grade}::${s.nis.trim().toLowerCase()}::${s.name.trim().toLowerCase()}`;
-          derivedPrev = prevPeriodData.finalByNisName.get(nisKey);
-        }
-      }
-      if (derivedPrev === undefined || existingPrev === derivedPrev) {
-        return s;
-      }
-      return {
-        ...s,
-        scores: {
-          ...s.scores,
-          NILAI_SEBELUMNYA: derivedPrev,
-        },
-      };
-    });
-  }, [allStudents, classes, activePeriodKey, activeClassIdSet, prevPeriodData]);
+  const students = useMemo(
+    () =>
+      allStudents.filter(
+        (s) =>
+          (s.periodKey || DEFAULT_PERIOD_KEY) === activePeriodKey &&
+          activeClassIdSet.has(s.classId)
+      ),
+    [allStudents, activePeriodKey, activeClassIdSet]
+  );
 
   const [selectedGrade, setSelectedGrade] = useState<GradeLevel>(10);
   const [selectedClassIds, setSelectedClassIds] = useState<string[] | null>(
@@ -1734,6 +1711,47 @@ export default function App() {
     }
   };
 
+  const handleReloadPreviousScores = (
+    studentIds: string[]
+  ): { updatedCount: number; matchedCount: number } => {
+    if (!prevPeriodData || studentIds.length === 0) {
+      return { updatedCount: 0, matchedCount: 0 };
+    }
+    const targetIdSet = new Set(studentIds);
+    const activeClassMap = new Map(classesRef.current.map((c) => [c.id, c]));
+    const updates: Array<{ studentId: string; value: number | null }> = [];
+    let matchedCount = 0;
+    let updatedCount = 0;
+
+    for (const s of studentsRef.current) {
+      if (!targetIdSet.has(s.id)) continue;
+      let derivedPrev = prevPeriodData.finalByMappedId.get(s.id);
+      if (derivedPrev === undefined) {
+        const cls = activeClassMap.get(s.classId);
+        if (cls) {
+          const nisKey = `${cls.grade}::${s.nis.trim().toLowerCase()}::${s.name.trim().toLowerCase()}`;
+          derivedPrev = prevPeriodData.finalByNisName.get(nisKey);
+        }
+      }
+      if (derivedPrev === undefined) continue;
+      matchedCount += 1;
+      const existingPrev = s.scores?.NILAI_SEBELUMNYA;
+      const studentGrade = getGradeForClassId(s.classId);
+      const locked =
+        studentGrade !== null && isGradeLocked(configRef.current, studentGrade);
+      if (!locked && existingPrev !== derivedPrev) {
+        updatedCount += 1;
+      }
+      updates.push({ studentId: s.id, value: derivedPrev });
+    }
+
+    if (updates.length > 0 && updatedCount > 0) {
+      handleBulkUpdateColumnScores('NILAI_SEBELUMNYA', updates);
+    }
+
+    return { updatedCount, matchedCount };
+  };
+
   const handleDeleteUhColumn = (grade: GradeLevel, colKey: string) => {
     if (isGradeLocked(configRef.current, grade)) return;
     const deletedIdx = Number(colKey.replace('UH', ''));
@@ -2489,6 +2507,15 @@ export default function App() {
             onUnlockScores={(pw) => handleUnlockScores(selectedGrade, pw)}
             onOpenSettingsClick={() => setActiveTab('settings')}
             activeSubject={activeSubject}
+            previousPeriodLabel={
+              previousPeriod
+                ? `${previousPeriod.academicYear} ${previousPeriod.semester}`
+                : null
+            }
+            canReloadPreviousScores={Boolean(
+              prevPeriodData && prevPeriodData.sourceClasses.length > 0
+            )}
+            onReloadPreviousScores={handleReloadPreviousScores}
           />
         )}
 

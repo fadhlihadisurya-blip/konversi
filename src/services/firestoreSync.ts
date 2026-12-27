@@ -2529,7 +2529,7 @@ export async function seedGenapPeriodFromGanjilDoc(
   uid: string,
   sourceClasses: ClassRoom[],
   sourceStudents: Student[],
-  sourceFinalByStudentId: Map<string, number>,
+  _sourceFinalByStudentId: Map<string, number>,
   targetPeriodKey: string
 ): Promise<{ classes: ClassRoom[]; students: Student[] }> {
   const cleanTargetKey = sanitizePeriodKey(targetPeriodKey);
@@ -2598,19 +2598,13 @@ export async function seedGenapPeriodFromGanjilDoc(
   for (const s of sourceStudents) {
     const mappedClassId = classIdMap.get(s.classId);
     if (!mappedClassId) continue;
-    const prevFinal = sourceFinalByStudentId.get(s.id);
-    const hasPrevFinal =
-      typeof prevFinal === 'number' && Number.isFinite(prevFinal);
-    const initialScores: Record<string, number | null> = hasPrevFinal
-      ? { NILAI_SEBELUMNYA: Math.max(0, Math.min(100, Math.round(prevFinal * 100) / 100)) }
-      : {};
     nextStudents.push({
       id: makePeriodScopedId(s.id, cleanTargetKey),
       nis: s.nis,
       name: s.name,
       classId: mappedClassId,
       periodKey: cleanTargetKey,
-      scores: sanitizeScores(initialScores),
+      scores: {},
     });
   }
 
